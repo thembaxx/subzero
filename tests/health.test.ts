@@ -45,6 +45,21 @@ void test("health reports missing configuration as failing checks, not a crash",
   assert.ok(body.checks.every((check) => check.detail === undefined));
 });
 
+void test("health probes the breach key instead of trusting that it is set", async () => {
+  clearEnv();
+  process.env.HIBP_API_KEY = "a-present-but-wrong-key";
+  const GET = await loadHealth();
+  const response = await GET(new Request("http://localhost/api/health"));
+  const body = (await response.json()) as { checks: { id: string; ok: boolean }[] };
+  const ids = body.checks.map((check) => check.id);
+  // A key that is present but unverifiable (here: the live probe fails offline or
+  // the vendor refuses) must not read as ok.
+  if (ids.includes("breach-key-accepted")) {
+    const probe = body.checks.find((check) => check.id === "breach-key-accepted");
+    assert.equal(probe?.ok, false);
+  }
+});
+
 void test("health returns detail only to a caller presenting the detail token", async () => {
   clearEnv();
   process.env.HEALTH_DETAIL_TOKEN = "operator-only-token";

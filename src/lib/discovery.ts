@@ -86,6 +86,22 @@ export async function scanBreaches(
     fetcher,
   );
   if (response.status === 404) return [];
+  if (response.status === 400) {
+    throw new ProviderError(
+      "The breach provider rejected this email format. Check the address and try again.",
+    );
+  }
+  // 401 means the deployment's HIBP_API_KEY is wrong or expired. That is a
+  // config problem, not "temporarily unavailable", and the operator needs to
+  // see it rather than a vague retry-later message.
+  if (response.status === 401)
+    throw new ProviderError(
+      "Breach lookups are not working: this deployment’s Have I Been Pwned key was refused.",
+    );
+  if (response.status === 403)
+    throw new ProviderError(
+      "Breach lookups are not working: this deployment’s Have I Been Pwned plan does not include this request.",
+    );
   if (response.status === 429)
     throw new ProviderError("The breach provider is busy. Please try again later.");
   if (!response.ok) throw new ProviderError("Breach checks are temporarily unavailable.");

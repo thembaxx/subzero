@@ -113,6 +113,39 @@ export async function GET(request: Request) {
       : "SUPABASE_SERVICE_ROLE_KEY is unset: account deletion reports not available.",
   });
 
+  // 4. The breach key must actually be accepted, not merely present: a key that
+  //    is wrong or expired reads as "temporarily unavailable" at scan time, so a
+  //    presence-only check would report ok while every scan silently failed.
+  //    Subscription status costs no quota and returns 200 only for a valid key.
+  if (process.env.HIBP_API_KEY) {
+    try {
+      const res = await fetch("https://haveibeenpwned.com/api/v3/subscription", {
+        headers: {
+          "hibp-api-key": process.env.HIBP_API_KEY,
+          "user-agent": "Trace-Digital-Footprint",
+        },
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
+      });
+      const accepted = res.status === 200;
+      checks.push({
+        id: "breach-key-accepted",
+        ok: accepted,
+        detail: accepted
+          ? undefined
+          : res.status === 401
+            ? "HIBP_API_KEY was refused by Have I Been Pwned. Check the key."
+            : `Have I Been Pwned answered ${res.status} for this key.`,
+      });
+    } catch {
+      checks.push({
+        id: "breach-key-accepted",
+        ok: false,
+        detail: "Have I Been Pwned could not be reached to verify the key.",
+      });
+    }
+  }
+
   const ok = checks.every((check) => check.ok);
   const detailed = detailAllowed(request);
   return NextResponse.json(

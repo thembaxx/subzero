@@ -94,6 +94,18 @@ void test("a fresh token still wins over an expired marker and the scan runs", a
   assert.equal(result.sources.find((source) => source.id === "mailbox")?.status, "complete");
 });
 
+void test("a refused HIBP key is reported as a config fault, not 'temporarily unavailable'", async () => {
+  const result = await discoverFootprint({
+    email: "owner@example.com",
+    hibpKey: "bad-key",
+    fetcher: async () => json({ statusCode: 401 }, 401),
+  });
+  const breach = result.sources.find((source) => source.id === "breach");
+  assert.equal(breach?.status, "error");
+  assert.match(breach?.message ?? "", /was refused|not working/i);
+  assert.ok(!/temporarily unavailable/i.test(breach?.message ?? ""));
+});
+
 void test("breach rate limits become explicit source failures, never clean results", async () => {
   const result = await discoverFootprint({
     email: "owner@example.com",

@@ -215,18 +215,30 @@ export function Dashboard({
         setAccounts((previous) => mergeAccounts([...result.accounts, ...previous]));
         setSources(result.sources);
         const complete = result.sources.filter((source) => source.status === "complete").length;
+        const failed = result.sources.filter((source) => source.status === "error");
         const incomplete = result.sources.filter(
           (source) => source.status === "error" || source.status === "expired",
         ).length;
-        setNotice(
-          complete
-            ? `Checked ${complete} connected ${complete === 1 ? "source" : "sources"}.${
-                incomplete
-                  ? ` ${incomplete} ${incomplete === 1 ? "source" : "sources"} could not be checked; earlier results are kept.`
-                  : " Review each source for coverage and any limits."
-              }`
-            : "No sources could be checked. Open Connections to see what’s needed.",
-        );
+        // When a source failed, say so with its own words rather than "no sources
+        // could be checked": an empty table from a failed lookup reads as "nothing
+        // found", which is the wrong conclusion to invite.
+        if (failed.length) {
+          setError(
+            `${failed[0].name}: ${failed[0].message}${
+              complete ? ` Checked ${complete} other ${complete === 1 ? "source" : "sources"}.` : ""
+            }`,
+          );
+        } else {
+          setNotice(
+            complete
+              ? `Checked ${complete} connected ${complete === 1 ? "source" : "sources"}.${
+                  incomplete
+                    ? ` ${incomplete} ${incomplete === 1 ? "source" : "sources"} could not be checked; earlier results are kept.`
+                    : " Review each source for coverage and any limits."
+                }`
+              : "No sources could be checked. Open Connections to see what’s needed.",
+          );
+        }
       }
     } catch (scanError) {
       setError(
