@@ -124,6 +124,102 @@ export async function scanBreaches(
     }));
 }
 
+export async function scanBreachesXon(email: string, fetcher: Fetcher = fetch): Promise<Account[]> {
+  const response = await providerGet(
+    `https://api.xposedornot.com/v1/check-email/${encodeURIComponent(email)}?details=true`,
+    { "user-agent": "Trace-Digital-Footprint" },
+    fetcher,
+  );
+  // The free tier sits behind Cloudflare: a burst answers 429 with an HTML
+  // challenge page, never JSON. Treat that as busy, never as "no breaches".
+  const contentType = response.headers.get("content-type") ?? "";
+  if (response.status === 429 || response.status === 403 || contentType.includes("text/html")) {
+    throw new ProviderError("The free breach provider is busy right now. Try again shortly.");
+  }
+  if (!response.ok) throw new ProviderError("Breach checks are temporarily unavailable.");
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new ProviderError("The free breach provider sent an unexpected response.");
+  }
+  const data = payload as {
+    status?: string;
+    Error?: string;
+    breach_details?: {
+      name?: string;
+      breach_date?: string;
+      exposed_data?: string[];
+      company?: { name?: string };
+    }[];
+  };
+  // A clean address is HTTP 200 with {"Error":"Not found"}, not a 404.
+  if (data.Error === "Not found") return [];
+  const details = data.breach_details;
+  if (!Array.isArray(details) || !details.length) return [];
+  const accounts: Account[] = [];
+  for (const breach of details) {
+    const domain = breach.company?.name?.toLowerCase();
+    const name = breach.name;
+    if (!name || !domain || !validDomain(domain)) continue;
+    accounts.push({
+      id: `breach-${name}`,
+      ...describeDomain(domain),
+      sources: ["breach"],
+      evidence:
+        "XposedOrNot reports this verified email in a known breach. This does not confirm an active account.",
+      exposure: {
+        title: name,
+        date: breach.breach_date || "",
+        dataClasses: Array.isArray(breach.exposed_data) ? breach.exposed_data : [],
+      },
+    });
+  }
+  return accounts;
+}
+
+/**
+ * Breach chain: Have I Been Pwned when its key works, then the free
+ * XposedOrNot API. A broken HIBP key falls through instead of reading as "no
+ * breaches", which is what left every scan looking empty when the key was
+ * refused.
+ */
+export type BreachProvider = "hibp" | "xposedornot";
+
+export async function scanBreachChain(
+  email: string,
+  hibpKey: string | undefined,
+  fetcher: Fetcher = fetch,
+  allowXon = true,
+): Promise<{ accounts: Account[]; provider: BreachProvider; failed: string[] }> {
+  const failed: string[] = [];
+  if (hibpKey) {
+    try {
+      return { accounts: await scanBreaches(email, hibpKey, fetcher), provider: "hibp", failed };
+    } catch (error) {
+      failed.push(error instanceof ProviderError ? error.message : "Have I Been Pwned failed.");
+    }
+  }
+  if (allowXon) {
+    try {
+      return {
+        accounts: await scanBreachesXon(email, fetcher),
+        provider: "xposedornot",
+        failed,
+      };
+    } catch (error) {
+      failed.push(
+        error instanceof ProviderError ? error.message : "XposedOrNot could not be reached.",
+      );
+    }
+  }
+  throw new ProviderError(
+    failed.length
+      ? `Breach checks failed: ${failed.join(" ")}`
+      : "Breach checks are not configured for this deployment.",
+  );
+}
+
 export async function discoverFootprint({
   email,
   googleToken,
@@ -183,25 +279,27 @@ export async function discoverFootprint({
       }
     })(),
     (async () => {
-      if (!email || !hibpKey) {
+      if (!email) {
         sources.push({
           id: "breach",
           name: "Breach monitoring",
           status: "unavailable",
-          message: !email
-            ? "Breach discovery currently supports verified email addresses. Phone numbers are not searched."
-            : "Breach checks are not configured for this deployment.",
+          message:
+            "Breach discovery currently supports verified email addresses. Phone numbers are not searched.",
         });
         return;
       }
       try {
-        accounts.push(...(await scanBreaches(email, hibpKey, fetcher)));
+        const result = await scanBreachChain(email, hibpKey, fetcher);
+        accounts.push(...result.accounts);
         sources.push({
           id: "breach",
           name: "Breach monitoring",
           status: "complete",
           message:
-            "Checked your verified email against known breaches through Have I Been Pwned. No match does not guarantee no exposure.",
+            result.provider === "hibp"
+              ? "Checked your verified email against known breaches through Have I Been Pwned. No match does not guarantee no exposure."
+              : "Checked your verified email against known breaches through XposedOrNot (free source; Have I Been Pwned was unavailable). No match does not guarantee no exposure.",
         });
       } catch (error) {
         sources.push({

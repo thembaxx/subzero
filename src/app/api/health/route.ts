@@ -40,6 +40,11 @@ type Check = {
   ok: boolean;
   /** Short, non-sensitive explanation of what is wrong when ok is false. */
   detail?: string;
+  /**
+   * Informational checks report a capability that has a working fallback, so
+   * they do not decide the overall verdict.
+   */
+  informational?: boolean;
 };
 
 export async function GET(request: Request) {
@@ -192,13 +197,58 @@ export async function GET(request: Request) {
     }
   }
 
-  const ok = checks.every((check) => check.ok);
+  // 5. The free fallback provider. No key required, so this only reports
+  //    whether it is answering right now: its free tier is per-IP and sits
+  //    behind Cloudflare, so a serverless deployment can get challenged.
+  try {
+    const res = await fetch(
+      "https://api.xposedornot.com/v1/check-email/trace-health-probe%40example.com",
+      {
+        headers: { "user-agent": "Trace-Digital-Footprint" },
+        cache: "no-store",
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    const contentType = res.headers.get("content-type") ?? "";
+    const usable = res.ok && !contentType.includes("text/html");
+    logEvent({
+      event: "health.breach_fallback_probe",
+      outcome: usable ? "ok" : "failed",
+      code: String(res.status),
+    });
+    checks.push({
+      id: "breach-fallback",
+      ok: usable,
+      informational: true,
+      detail: usable
+        ? undefined
+        : res.status === 429 || contentType.includes("text/html")
+          ? "XposedOrNot's free tier challenged this server (per-IP Cloudflare limit). The breach source may fail when HIBP is unavailable."
+          : `XposedOrNot answered ${res.status}.`,
+    });
+  } catch {
+    checks.push({
+      id: "breach-fallback",
+      ok: false,
+      informational: true,
+      detail: "XposedOrNot could not be reached from this server.",
+    });
+  }
+
+  // Only required checks decide the overall verdict.
+  const ok = checks.every((check) => check.ok || check.informational);
   const detailed = detailAllowed(request);
   return NextResponse.json(
     {
       ok,
       checkedAt: new Date().toISOString(),
-      checks: detailed ? checks : checks.map(({ id, ok: passed }) => ({ id, ok: passed })),
+      checks: detailed
+        ? checks
+        : checks.map(({ id, ok: passed, informational }) => ({
+            id,
+            ok: passed,
+            ...(informational ? { informational: true } : {}),
+          })),
     },
     { status: ok ? 200 : 503, headers: { "Cache-Control": "no-store" } },
   );
