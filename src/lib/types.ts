@@ -15,7 +15,7 @@ export type Account = {
 export type SourceStatus = {
   id: "mailbox" | "breach";
   name: string;
-  status: "complete" | "not-connected" | "unavailable" | "error";
+  status: "complete" | "not-connected" | "expired" | "unavailable" | "error";
   message: string;
 };
 

@@ -1,0 +1,124 @@
+import { NextResponse } from "next/server";
+import { getAdminClient, getServerClient } from "@/lib/supabase/server";
+import { exportUserData } from "@/lib/review-store";
+import { logError, logEvent } from "@/lib/log";
+import { GOOGLE_REFRESH_COOKIE } from "@/lib/provider-token";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 30;
+
+const noStore = { "Cache-Control": "no-store, private" };
+
+function sameOrigin(request: Request): boolean {
+  const origin = request.headers.get("origin");
+  if (!origin) return false;
+  const protocol =
+    request.headers.get("x-forwarded-proto") ?? new URL(request.url).protocol.replace(":", "");
+  const host = request.headers.get("host") ?? new URL(request.url).host;
+  return origin === `${protocol}://${host}`;
+}
+
+/** Subject-access export: everything Trace holds about the signed-in identity. */
+export async function GET() {
+  const client = await getServerClient();
+  if (!client) {
+    return NextResponse.json(
+      { error: "Sign-in is not configured yet." },
+      { status: 503, headers: noStore },
+    );
+  }
+  const {
+    data: { user },
+    error,
+  } = await client.auth.getUser();
+  if (error || !user) {
+    return NextResponse.json(
+      { error: "Sign in to export your data." },
+      { status: 401, headers: noStore },
+    );
+  }
+  try {
+    const exported = await exportUserData(client, user.id);
+    const body = {
+      ...exported,
+      identity: {
+        email: user.email ?? null,
+        phone: user.phone ?? null,
+        createdAt: user.created_at ?? null,
+      },
+    };
+    logEvent({
+      event: "account.exported",
+      subject: user.id,
+      outcome: "ok",
+      code: String(exported.reviews.length),
+    });
+    return NextResponse.json(body, {
+      headers: {
+        ...noStore,
+        "Content-Disposition": 'attachment; filename="trace-account-export.json"',
+      },
+    });
+  } catch (cause) {
+    logError("account.export_failed", user.id, cause);
+    return NextResponse.json(
+      { error: "Your data could not be exported." },
+      { status: 500, headers: noStore },
+    );
+  }
+}
+
+/** Right to erasure: delete the auth user, which cascades to their review history. */
+export async function DELETE(request: Request) {
+  if (!sameOrigin(request)) {
+    return NextResponse.json(
+      { error: "This request must come from Trace." },
+      { status: 403, headers: noStore },
+    );
+  }
+  const client = await getServerClient();
+  if (!client) {
+    return NextResponse.json(
+      { error: "Sign-in is not configured yet." },
+      { status: 503, headers: noStore },
+    );
+  }
+  const {
+    data: { user },
+    error,
+  } = await client.auth.getUser();
+  if (error || !user) {
+    return NextResponse.json(
+      { error: "Sign in to delete your account." },
+      { status: 401, headers: noStore },
+    );
+  }
+  const admin = getAdminClient();
+  if (!admin) {
+    return NextResponse.json(
+      {
+        error:
+          "Account deletion is not available on this deployment yet. Contact the operator to remove your account.",
+      },
+      { status: 503, headers: noStore },
+    );
+  }
+  // Only ever the caller's own id, taken from their verified session.
+  const { error: deleteError } = await admin.auth.admin.deleteUser(user.id);
+  if (deleteError) {
+    logError("account.delete_failed", user.id, deleteError);
+    return NextResponse.json(
+      { error: "Your account could not be deleted. Please try again or contact the operator." },
+      { status: 500, headers: noStore },
+    );
+  }
+  logEvent({ event: "account.deleted", subject: user.id, outcome: "ok" });
+  const response = NextResponse.json({ deleted: true }, { headers: noStore });
+  response.cookies.set(GOOGLE_REFRESH_COOKIE, "", {
+    path: "/",
+    maxAge: 0,
+    httpOnly: true,
+    sameSite: "lax",
+  });
+  return response;
+}

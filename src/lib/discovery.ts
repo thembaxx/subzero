@@ -111,11 +111,14 @@ export async function scanBreaches(
 export async function discoverFootprint({
   email,
   googleToken,
+  googleConnectionExpired = false,
   hibpKey,
   fetcher = fetch,
 }: {
   email?: string;
   googleToken?: string | null;
+  /** The inbox was connected once and its grant can no longer be used. */
+  googleConnectionExpired?: boolean;
   hibpKey?: string;
   fetcher?: Fetcher;
 }): Promise<DiscoveryResult> {
@@ -124,13 +127,22 @@ export async function discoverFootprint({
   await Promise.all([
     (async () => {
       if (!email || !googleToken) {
-        sources.push({
-          id: "mailbox",
-          name: "Connected inbox",
-          status: "not-connected",
-          message:
-            "Connect your verified Google inbox to discover possible accounts from up to 24 recent welcome or verification emails.",
-        });
+        sources.push(
+          googleConnectionExpired
+            ? {
+                id: "mailbox",
+                name: "Connected inbox",
+                status: "expired",
+                message: "Your inbox connection has ended. Reconnect Google to check it again.",
+              }
+            : {
+                id: "mailbox",
+                name: "Connected inbox",
+                status: "not-connected",
+                message:
+                  "Connect your verified Google inbox to discover possible accounts from up to 24 recent welcome or verification emails.",
+              },
+        );
         return;
       }
       try {

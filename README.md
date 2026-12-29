@@ -16,7 +16,7 @@ A personal digital-footprint app built in the empty `thembaxx/subzero` repositor
 
 ## Run
 
-Requires Node.js 24.5+ and pnpm 11.25.
+Requires Node.js 26+ and pnpm 11.25. See `.nvmrc` (Node 26) and the `engines` field in `package.json`; CI runs Node 26.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -31,11 +31,13 @@ Open `http://localhost:3000`. The complete interactive demo is at `/dashboard?de
 
 Copy `.env.example` to `.env.local`. The app intentionally never pretends to send a link, verify an OTP, or find personal accounts when providers are not configured.
 
-| Variable                               | Purpose                                                            |
-| -------------------------------------- | ------------------------------------------------------------------ |
-| `NEXT_PUBLIC_SUPABASE_URL`             | Supabase project URL                                               |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase public publishable key; never use a service-role key here |
-| `HIBP_API_KEY`                         | Optional server-only Have I Been Pwned subscription API key        |
+| Variable                                    | Purpose                                                                                           |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `NEXT_PUBLIC_SUPABASE_URL`                  | Supabase project URL                                                                              |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`      | Supabase public publishable key; never use a service-role key here                                |
+| `HIBP_API_KEY`                              | Optional server-only Have I Been Pwned subscription API key                                       |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Optional Google OAuth web client, used server-side only to refresh a connected inbox access token |
+| `TRACE_TOKEN_KEY`                           | Optional 32-byte base64url key that seals the Google refresh token held in the httpOnly cookie    |
 
 Configure the Supabase project:
 
@@ -44,6 +46,10 @@ Configure the Supabase project:
 3. Enable Google OAuth with your own Google Cloud OAuth credentials. Add the Supabase callback URL (`https://<project>.supabase.co/auth/v1/callback`) to the Google client’s authorized redirect URIs. Basic Google sign-in requests identity access only.
 4. To enable inbox discovery, enable the Gmail API in the Google Cloud project and configure the OAuth consent screen for `https://www.googleapis.com/auth/gmail.readonly`. Google classifies this as a restricted scope; use explicit test users during development and complete Google’s required verification before public use. Trace requests it only after the user chooses to connect an inbox and accepts the in-app permission explanation.
 5. Add `HIBP_API_KEY` for email breach discovery. Follow the subscription’s rate and use limits. Errors and unavailable sources are shown explicitly in Connections.
+6. Configure a **Web application** OAuth client in Google Cloud and export `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `TRACE_TOKEN_KEY`. Supabase’s session refresh does not reissue the Google provider token, so a connected inbox that is still granted re-authorizes itself from the sealed refresh token; when Google reports the grant is revoked, Connections shows the connection as ended and offers Reconnect. Scans are limited to six per identity per hour.
+7. Run `supabase/migrations/0001_review_history.sql` (or `supabase db push`). Review decisions are stored server-side in `public.account_reviews`, keyed by the Supabase user id and protected by row level security. Without the table, the app falls back to this browser’s local storage and says so.
+8. Optional: add `SUPABASE_SERVICE_ROLE_KEY` (server-only) to enable **Delete my account**. Account deletion removes the auth user and cascades to their review history. Never expose this key to the browser.
+9. **Export my data** in the sidebar downloads everything Trace holds for the signed-in identity as JSON.
 
 Restart the dev server after changing public variables. Public Supabase configuration is embedded at build time, so rebuild production after changes. Never commit credentials.
 
@@ -95,7 +101,7 @@ For an existing system Chromium, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/b
 
 ## Deployment
 
-Deploy as a standard Next.js app using `pnpm build` and `pnpm start`, with Node.js 24.5+, HTTPS, and the environment variables above. Configure Supabase/Google redirects for the final domain. There is no static export because identity verification and discovery run on the server.
+Deploy as a standard Next.js app using `pnpm build` and `pnpm start`, with Node.js 26+, HTTPS, and the environment variables above. Configure Supabase/Google redirects for the final domain. There is no static export because identity verification and discovery run on the server.
 
 The app does not enumerate third-party login forms, close accounts, send deletion requests, or claim to find every account. Users manage accounts directly with each service.
 

@@ -18,6 +18,7 @@ export function DashboardSources({
 }) {
   const mailbox = sources.find((source) => source.id === "mailbox");
   const breach = sources.find((source) => source.id === "breach");
+  const mailboxExpired = mailbox?.status === "expired";
   return (
     <section className="sources-section">
       <div className="panel-heading">
@@ -32,13 +33,21 @@ export function DashboardSources({
             <Inbox size={25} strokeWidth={1.4} />
           </span>
           <span
-            className={`source-status ${mailbox?.status === "complete" ? "source-connected" : ""}`}
+            className={`source-status ${
+              mailbox?.status === "complete"
+                ? "source-connected"
+                : mailboxExpired
+                  ? "source-expired"
+                  : ""
+            }`}
           >
             {demo
               ? "Sample connection"
               : mailbox?.status === "complete"
                 ? "Connected"
-                : "Optional connection"}
+                : mailboxExpired
+                  ? "Connection ended"
+                  : "Optional connection"}
           </span>
           <h3>Your Google inbox</h3>
           <p>
@@ -53,7 +62,11 @@ export function DashboardSources({
             </span>
           </div>
           <button className="button button-dark" onClick={onConnect}>
-            {mailbox?.status === "complete" ? "Reconnect Google" : "Connect Google"}
+            {mailbox?.status === "complete"
+              ? "Reconnect Google"
+              : mailboxExpired
+                ? "Reconnect Google"
+                : "Connect Google"}
             <ArrowUpRight size={16} />
           </button>
         </article>

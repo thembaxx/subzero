@@ -67,6 +67,33 @@ void test("missing credentials are distinct from a successful empty result", asy
   assert.deepEqual(empty, []);
 });
 
+void test("an expired inbox connection is called expired, never not-connected", async () => {
+  const result = await discoverFootprint({
+    email: "owner@example.com",
+    googleConnectionExpired: true,
+    fetcher: async () => {
+      throw new Error("Should never fetch without a token");
+    },
+  });
+  const mailbox = result.sources.find((source) => source.id === "mailbox");
+  assert.equal(mailbox?.status, "expired");
+  assert.match(mailbox?.message ?? "", /Reconnect Google/);
+});
+
+void test("a fresh token still wins over an expired marker and the scan runs", async () => {
+  const result = await discoverFootprint({
+    email: "owner@example.com",
+    googleToken: "fresh",
+    googleConnectionExpired: true,
+    fetcher: async (url) => {
+      const value = requestUrl(url);
+      if (value.endsWith("/profile")) return json({ emailAddress: "owner@example.com" });
+      return json({ messages: [] });
+    },
+  });
+  assert.equal(result.sources.find((source) => source.id === "mailbox")?.status, "complete");
+});
+
 void test("breach rate limits become explicit source failures, never clean results", async () => {
   const result = await discoverFootprint({
     email: "owner@example.com",

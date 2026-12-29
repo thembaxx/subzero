@@ -88,8 +88,9 @@ export function AccountDetail({
         <a
           className="button button-primary"
           href={`https://${account.domain}`}
+          title={`Opens https://${account.domain}`}
           target="_blank"
-          rel="noopener noreferrer"
+          rel="noopener noreferrer no-referrer"
         >
           Visit the service
           <ArrowUpRight size={17} />

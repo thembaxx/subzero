@@ -34,13 +34,31 @@ export function AccountTable({
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<Category | "all">("all");
   const [attention, setAttention] = useState(exposureOnly);
+  const [sort, setSort] = useState<"name" | "name-desc" | "exposure" | "unreviewed">("name");
+  // Tabs and the sort control only exist outside the exposure-only view, so a
+  // table opened as "Known exposures" always lists departures first.
+  const effectiveSort = exposureOnly ? "exposure" : sort;
   const filtered = accounts.filter(
     (account) =>
       `${account.name} ${account.domain}`.toLowerCase().includes(search.toLowerCase()) &&
       (category === "all" || account.category === category) &&
       (!attention || account.exposure),
   );
-  const displayed = compact ? filtered.slice(0, 5) : filtered;
+  const sorted = [...filtered].sort((a, b) => {
+    if (effectiveSort === "name-desc") return b.name.localeCompare(a.name);
+    if (effectiveSort === "exposure") {
+      const left = a.exposure ? 0 : 1;
+      const right = b.exposure ? 0 : 1;
+      return left - right || a.name.localeCompare(b.name);
+    }
+    if (effectiveSort === "unreviewed") {
+      const left = reviewed.has(a.id) ? 1 : 0;
+      const right = reviewed.has(b.id) ? 1 : 0;
+      return left - right || a.name.localeCompare(b.name);
+    }
+    return a.name.localeCompare(b.name);
+  });
+  const displayed = compact ? sorted.slice(0, 5) : sorted;
   return (
     <section className="accounts-panel">
       <div className="panel-heading">
@@ -87,6 +105,21 @@ export function AccountTable({
             {["Social", "Shopping", "Entertainment", "Productivity", "Other"].map((item) => (
               <option key={item}>{item}</option>
             ))}
+          </select>
+        </label>
+        <label className="category-filter">
+          <SlidersHorizontal size={15} />
+          <select
+            value={sort}
+            onChange={(event) =>
+              setSort(event.target.value as "name" | "name-desc" | "exposure" | "unreviewed")
+            }
+            aria-label="Sort accounts"
+          >
+            <option value="name">Name A–Z</option>
+            <option value="name-desc">Name Z–A</option>
+            <option value="exposure">Exposures first</option>
+            <option value="unreviewed">Unreviewed first</option>
           </select>
         </label>
       </div>

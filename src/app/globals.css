@@ -1795,6 +1795,20 @@ select:focus-visible {
     color: var(--text);
   }
 }
+.sidebar-account {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 0 14px 12px;
+}
+.sidebar-account .text-button {
+  font-size: 10px;
+  min-height: 32px;
+}
+.danger-text {
+  color: var(--warning);
+}
 .sidebar-bottom {
   display: flex;
   gap: 6px;
@@ -2549,6 +2563,10 @@ button.stat-card {
 .source-connected {
   background: var(--sage);
   color: var(--positive);
+}
+.source-expired {
+  background: var(--warning-bg);
+  color: var(--warning);
 }
 .source-card h3 {
   font-size: 19px;

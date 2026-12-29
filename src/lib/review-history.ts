@@ -121,3 +121,23 @@ export async function reviewStorageKey(identity: string, demo: boolean): Promise
   ).join("");
   return `trace-review-history:v1:${hash}`;
 }
+
+const DEMO_SCOPE_STORAGE = "trace-demo-scope";
+
+/**
+ * The demo's sample identity is one fixed string, so keying demo history by it
+ * would hand one visitor's decisions to the next on a shared machine. This gives
+ * each browser its own opaque scope, persisted so a reload keeps its reviews.
+ */
+export function demoScope(): string {
+  try {
+    const stored = localStorage.getItem(DEMO_SCOPE_STORAGE);
+    if (stored && stored.length >= 8) return stored;
+    const fresh = crypto.randomUUID();
+    localStorage.setItem(DEMO_SCOPE_STORAGE, fresh);
+    return fresh;
+  } catch {
+    // Storage blocked: fall back to a per-visit scope rather than a shared one.
+    return crypto.randomUUID();
+  }
+}
