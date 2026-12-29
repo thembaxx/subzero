@@ -116,26 +116,34 @@ export async function GET(request: Request) {
   // 4. The breach key must actually be accepted, not merely present: a key that
   //    is wrong or expired reads as "temporarily unavailable" at scan time, so a
   //    presence-only check would report ok while every scan silently failed.
-  //    Subscription status costs no quota and returns 200 only for a valid key.
+  //    `/breachedaccount` is the endpoint that validates a key (it answers 401 for
+  //    a bad one; the public `/subscription` and `/breaches` routes answer 200 for
+  //    anything). The probe address is a literal test domain, not a real person.
   if (process.env.HIBP_API_KEY) {
     try {
-      const res = await fetch("https://haveibeenpwned.com/api/v3/subscription", {
-        headers: {
-          "hibp-api-key": process.env.HIBP_API_KEY,
-          "user-agent": "Trace-Digital-Footprint",
+      const res = await fetch(
+        "https://haveibeenpwned.com/api/v3/breachedaccount/trace-health-probe@example.com?truncateResponse=true",
+        {
+          headers: {
+            "hibp-api-key": process.env.HIBP_API_KEY,
+            "user-agent": "Trace-Digital-Footprint",
+          },
+          cache: "no-store",
+          signal: AbortSignal.timeout(8000),
         },
-        cache: "no-store",
-        signal: AbortSignal.timeout(5000),
-      });
-      const accepted = res.status === 200;
+      );
+      // 200 (breached) or 404 (no match) both mean the key was accepted.
+      const accepted = res.status === 200 || res.status === 404;
       checks.push({
         id: "breach-key-accepted",
         ok: accepted,
         detail: accepted
           ? undefined
           : res.status === 401
-            ? "HIBP_API_KEY was refused by Have I Been Pwned. Check the key."
-            : `Have I Been Pwned answered ${res.status} for this key.`,
+            ? "HIBP_API_KEY was refused by Have I Been Pwned (401). The key is wrong or expired."
+            : res.status === 429
+              ? "Have I Been Pwned rate-limited the probe; the key's status is unknown."
+              : `Have I Been Pwned answered ${res.status} for this key.`,
       });
     } catch {
       checks.push({
