@@ -1,84 +1,113 @@
 # Trace
 
-**Trace** is a privacy-aware digital-footprint explorer for reviewing possible online accounts and exposure signals, with an interactive demonstration when providers are not configured.
+**Trace** is a privacy-aware personal digital-footprint explorer. It helps a signed-in user gather evidence about **possible** online accounts and known data breaches tied to their own verified identity, organize review decisions, and export or delete the data Trace holds.
 
-**Implementation highlights:** an openly labelled sample-data dashboard, search and exposure filters, browser-local CSV import, JSON report export, responsive visual identity and an optional Supabase authentication path. Gmail discovery uses opt-in Gmail read-only access, but Trace reads sender metadata only and Have I Been Pwned requires an independently configured subscription key.
+When external providers are not configured, Trace runs as a clearly labelled interactive demo at `/dashboard?demo=1` with sample data.
 
-**Built with:** Next.js 16, React 19, TypeScript, Tailwind CSS, Supabase client libraries, GSAP and Three.js. Provider setup requirements and permission boundaries are documented below.
+**Built with:** Next.js 16, React 19, TypeScript, Supabase (`@supabase/ssr`, `@supabase/supabase-js`), Vercel Analytics, GSAP, Three.js, and `libphonenumber-js`.
 
-**Project status:** the demo works without credentials; **real account verification, mailbox discovery and breach lookups depend on external services and permissions**. Sample exposure results are not evidence about a real person. See [what discovery can establish](#what-discovery-can-establish).
-
-[View source](https://github.com/thembaxx/subzero) · [Run locally](#run)
+[View source](https://github.com/thembaxx/subzero) · [Run locally](#run) · [Production runbook](docs/RUNBOOK.md)
 
 ---
 
-A personal digital-footprint app built in the empty `thembaxx/subzero` repository on the `themes` branch. The Trace brand includes an original fingerprint mark, Satoshi typography, warm neutral and lime colors, light/dark themes, a Three.js identity sculpture, and GSAP scroll animation.
+## What the app actually does
+
+### 1. Identity & access
+
+- **Supabase authentication** with email magic link/confirmation, optional SMS OTP (international numbers via a searchable country-code selector), and optional Google OAuth.
+- `/api/auth/providers` reads enabled sign-in methods directly from Supabase so unavailable options stay hidden. Setting `GOOGLE_OAUTH_READY=false` hides Google even if Supabase marks it enabled.
+- All authenticated routes (`/dashboard`, `/api/discovery`, `/api/reviews`, `/api/account`) independently verify the Supabase user and confirmed email/phone on the server.
+- `src/proxy.ts` refreshes session cookies across `/dashboard`, `/api/discovery`, `/api/reviews`, and `/api/account`.
+- Signing out calls `POST /api/auth/logout`, which expires the `httpOnly` `trace-gtoken` cookie server-side.
+
+### 2. Footprint discovery (read-only evidence)
+
+Trace accepts **no target email or phone number** from request payloads—lookups always use the identity from the verified server session.
+
+- **Connected Gmail inbox (`gmail.readonly`, opt-in):**
+  - Requires separate user consent after explaining the permission scope.
+  - Verifies the connected inbox matches the user’s confirmed email before reading anything.
+  - Searches up to **24** recent non-spam/non-trash messages matching welcome/registration/verify/verification/signup subjects and fetches **`From` header metadata only** in batches of 4 (never message bodies).
+  - Extracts sender domains and deduplicates them as _possible_ accounts.
+  - Seals the Google refresh token with **AES-256-GCM** (bound to the user ID as AAD) inside an `httpOnly` cookie (`trace-gtoken`) under `TRACE_TOKEN_KEY`, refreshing the access token server-side when Supabase drops `provider_token`. Revoked grants show as ended with a Reconnect option.
+- **Known breach lookups (Have I Been Pwned):**
+  - Queries HIBP v3 for the verified email address only (phone breach lookup is not supported).
+  - Returns historical breach titles, dates, and exposed data classes.
+  - Distinguishes configuration faults (refused/expired `401` key or `403` plan), rate limits (`429`), and clean (`404`) responses explicitly.
+- **Browser-local CSV import:**
+  - Parses `url`, `website`, `login_uri`, `login uri`, and `login_url` columns (such as password-manager exports) entirely in the browser.
+  - Keeps only validated website domains; discards usernames, passwords, notes, and URL credentials.
+  - Capped at **2 MB / 1,000 rows** and never uploaded to the server.
+- **Interactive demo (`/dashboard?demo=1`):**
+  - Uses sample accounts and exposures only. Never performs real personal lookups.
+
+### 3. Review workflow, storage & account lifecycle
+
+- **Account reviews:** mark discovered or imported domains as `confirmed`, `not-mine`, or `unsure`, with a next step (`keep`, `secure`, `close`, `investigate`) and a bounded note.
+- **Server-side persistence:** saved reviews are stored in `public.account_reviews` in Supabase (`supabase/migrations/0001_review_history.sql`), protected by row level security (`auth.uid() = user_id`). If that table is unavailable, the dashboard falls back to per-identity browser `localStorage` and says so.
+- **Raw scan results** are not persisted in a database—they stay in memory for the current visit.
+- **Export:**
+  - **Report export** downloads the current dashboard footprint and reviews as a local JSON file.
+  - **Export my data** (`GET /api/account`) downloads the account identity metadata and server-stored reviews Trace holds.
+- **Account deletion (`DELETE /api/account`):**
+  - Available when `SUPABASE_SERVICE_ROLE_KEY` is configured (server-only). Deletes the caller’s own Supabase auth user (cascading to `public.account_reviews`) and clears the `trace-gtoken` cookie with matching attributes.
+
+### 4. Operational hardening
+
+- **Rate limiting:** `POST /api/discovery` allows **6 scans per identity per hour** using `SharedFixedWindowLimiter` (Upstash Redis REST `/pipeline` when configured, with automatic fallback to an in-memory fixed-window limiter).
+- **Health check (`GET /api/health`):** reports public `ok` flags for Supabase reachability, Google inbox refresh config, Google OAuth visibility, `TRACE_TOKEN_KEY`, `HIBP_API_KEY` presence, live HIBP key acceptance (cached 60 seconds), `SUPABASE_SERVICE_ROLE_KEY`, and `shared-rate-limit`. Plain-language failure details are returned only when `x-health-token` matches `HEALTH_DETAIL_TOKEN` (timing-safe comparison).
+- **Structured logging & alerting:** `src/lib/log.ts` writes single-line JSON events without emails, tokens, or request bodies. Failed events can optionally be forwarded non-blockingly to `ERROR_ALERT_WEBHOOK_URL` (HTTPS).
+- **Security headers & CSP:** configured in `next.config.ts` (`X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `HSTS`, `Content-Security-Policy`, and `no-store, private` on `/api/*` and `/dashboard`).
+- **Analytics:** includes `@vercel/analytics` for aggregate page-view metrics; no advertising scripts.
+- **PWA & accessibility:** includes a web app manifest, standard/maskable icons, install button, and service worker caching only `/offline.html` and public icons (never dashboard, auth, or API responses). Respects `prefers-reduced-motion`, native dialog focus/Escape handling, keyboard-navigable country selector, and WebGL-safe Three.js cleanup.
+
+---
+
+## What Trace cannot do
+
+- It **cannot prove an account is currently active**—welcome emails and historic breaches only show past association.
+- It **cannot find every account** registered to an email address. There is no universal directory of email-to-account registrations, and Trace deliberately does **not** probe third-party login, signup, or password-reset forms.
+- It **does not** fetch Gmail message bodies, send email, delete third-party accounts, change passwords, or submit data-removal requests on your behalf.
+- It **does not** search phone numbers against breach databases.
+
+---
 
 ## Run
 
-Requires Node.js 26+ and pnpm 11.25. See `.nvmrc` (Node 26) and the `engines` field in `package.json`; CI runs Node 26.
+Requires Node.js 26+ and pnpm 11.25 (see `.nvmrc` and `package.json`; CI runs Node 26).
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open `http://localhost:3000`. The complete interactive demo is at `/dashboard?demo=1`; no credentials are needed. It includes search, category and exposure filters, account details, review status, browser-local CSV import, and JSON report export.
+Open `http://localhost:3000`, or go straight to `http://localhost:3000/dashboard?demo=1` for the no-credentials demo.
 
-`pnpm dev` and `pnpm build` download missing official Satoshi webfonts from Fontshare into ignored local assets. Font binaries are not redistributed in this repository. See `public/fonts/LICENSE.txt` and [Fontshare’s license](https://www.fontshare.com/licenses/itf-free-font-license). Subsequent builds reuse the downloaded files. Browser page loads use self-hosted fonts without contacting Fontshare.
+`pnpm dev` and `pnpm build` download missing Satoshi webfonts from Fontshare into ignored local assets (`public/fonts/LICENSE.txt`). Browser page loads use self-hosted fonts without contacting Fontshare.
 
-## Enable real verification and discovery
+---
 
-Copy `.env.example` to `.env.local`. The app intentionally never pretends to send a link, verify an OTP, or find personal accounts when providers are not configured.
+## Environment variables
 
-| Variable                                    | Purpose                                                                                           |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `NEXT_PUBLIC_SUPABASE_URL`                  | Supabase project URL                                                                              |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`      | Supabase public publishable key; never use a service-role key here                                |
-| `HIBP_API_KEY`                              | Optional server-only Have I Been Pwned subscription API key                                       |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Optional Google OAuth web client, used server-side only to refresh a connected inbox access token |
-| `TRACE_TOKEN_KEY`                           | Optional 32-byte base64url key that seals the Google refresh token held in the httpOnly cookie    |
+Copy `.env.example` to `.env.local` for local development, or configure them in your hosting environment. Rebuild/redeploy after changing any `NEXT_PUBLIC_*` variable.
 
-Configure the Supabase project:
+| Variable                                              | Required        | Purpose                                                                          |
+| ----------------------------------------------------- | --------------- | -------------------------------------------------------------------------------- |
+| `NEXT_PUBLIC_SUPABASE_URL`                            | Yes (live auth) | Supabase project URL                                                             |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`                | Yes (live auth) | Supabase public publishable/anon key (never service-role)                        |
+| `SUPABASE_SERVICE_ROLE_KEY`                           | Optional        | Server-only key enabling **Delete my account** (`DELETE /api/account`)           |
+| `HIBP_API_KEY`                                        | Optional        | Server-only Have I Been Pwned API key for email breach checks                    |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`           | Optional        | Google OAuth web client for refreshing connected Gmail access tokens             |
+| `GOOGLE_OAUTH_READY`                                  | Optional        | Set to `false` to hide Google sign-in while OAuth is being fixed                 |
+| `TRACE_TOKEN_KEY`                                     | Optional        | 32-byte base64url key sealing the `httpOnly` `trace-gtoken` cookie               |
+| `HEALTH_DETAIL_TOKEN`                                 | Optional        | Secret header value (`x-health-token`) enabling failure details on `/api/health` |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Optional        | Shared serverless rate limiting (falls back to in-memory when unset)             |
+| `ERROR_ALERT_WEBHOOK_URL`                             | Optional        | HTTPS webhook receiving structured JSON for `outcome: "failed"` events           |
+| `NEXT_PUBLIC_CONTACT_EMAIL`                           | Optional        | Operator contact email shown on `/privacy` for privacy requests                  |
 
-1. Enable email sign-in with confirmation. Configure a production SMTP sender for magic links and keep the PKCE-compatible `ConfirmationURL` email template. Add `http://localhost:3000/auth/callback` and the production `/auth/callback` URL to the redirect allowlist; set the production Site URL.
-2. Enable phone authentication and configure an SMS provider. Trace accepts international numbers with a searchable country-code selector and verifies real SMS OTPs through Supabase. Phone verification alone does **not** search email or phone breach records.
-3. Enable Google OAuth with your own Google Cloud OAuth credentials. Add the Supabase callback URL (`https://<project>.supabase.co/auth/v1/callback`) to the Google client’s authorized redirect URIs. Basic Google sign-in requests identity access only.
-4. To enable inbox discovery, enable the Gmail API in the Google Cloud project and configure the OAuth consent screen for `https://www.googleapis.com/auth/gmail.readonly`. Google classifies this as a restricted scope; use explicit test users during development and complete Google’s required verification before public use. Trace requests it only after the user chooses to connect an inbox and accepts the in-app permission explanation.
-5. Add `HIBP_API_KEY` for email breach discovery. Follow the subscription’s rate and use limits. Errors and unavailable sources are shown explicitly in Connections.
-6. Configure a **Web application** OAuth client in Google Cloud and export `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `TRACE_TOKEN_KEY`. Supabase’s session refresh does not reissue the Google provider token, so a connected inbox that is still granted re-authorizes itself from the sealed refresh token; when Google reports the grant is revoked, Connections shows the connection as ended and offers Reconnect. Scans are limited to six per identity per hour.
-7. Run `supabase/migrations/0001_review_history.sql` (or `supabase db push`). Review decisions are stored server-side in `public.account_reviews`, keyed by the Supabase user id and protected by row level security. Without the table, the app falls back to this browser’s local storage and says so.
-8. Optional: add `SUPABASE_SERVICE_ROLE_KEY` (server-only) to enable **Delete my account**. Account deletion removes the auth user and cascades to their review history. Never expose this key to the browser.
-9. **Export my data** in the sidebar downloads everything Trace holds for the signed-in identity as JSON.
+See [docs/RUNBOOK.md](docs/RUNBOOK.md) for the step-by-step production checklist and Supabase setup.
 
-Restart the dev server after changing public variables. Public Supabase configuration is embedded at build time, so rebuild production after changes. Never commit credentials.
-
-### Google OAuth readiness
-
-The public `/api/auth/providers` endpoint reads enabled sign-in methods from Supabase.
-It shows Google and phone options only when their providers report enabled.
-`GOOGLE_OAUTH_READY=false` is an optional, server-only deployment variable
-that hides Google even if Supabase marks it enabled; use this when Google's
-OAuth page returns `401 invalid_client` because the registered client is missing.
-After configuring a valid **Web application** OAuth client in Google Cloud
-and updating Supabase Authentication → Providers → Google, change the
-variable to `true` (or remove it), redeploy, and verify the full sign-in flow.
-Do not add OAuth client secrets to source control or browser environment variables.
-
-## What discovery can establish
-
-- **Connected Gmail:** the provider token’s inbox must match the server-verified email. The app reads sender metadata from up to 24 matching welcome/verification emails in batches of four. Results are **possible** accounts; they do not confirm an account remains active. Message bodies are not fetched. Google grants broader read-only mailbox permission, as disclosed before consent. Expired provider tokens require reconnecting.
-- **Known breaches:** Have I Been Pwned is queried only for the email derived from the verified server session. Responses contain historic breach evidence and data categories, not confirmation of a current account. No match does not prove no exposure.
-- **Local CSV:** supports `url`, `website`, `login_uri`, `login uri`, and `login_url` columns, including common password-manager exports. Only website domains are retained. Passwords, usernames, notes, and URL credentials are discarded. Files are limited to 2 MB / 1,000 rows and never uploaded.
-- **Demo:** all initial results and exposures are sample data. Refreshing the demo never performs a personal lookup.
-
-The discovery endpoint accepts no target identity from the request. Both dashboard and API handlers independently validate the Supabase user and confirmed identity. The Next.js proxy refreshes session cookies; it is not the authorization layer. No application database stores scan results. Results and review marks last for the current page visit. Theme preference is persistent; downloaded reports are user-controlled local files.
-
-## PWA and accessibility
-
-Production includes a web app manifest, standard and maskable icons, an install action, and a service worker. Offline navigation shows a public fallback. The worker caches only that fallback and public icons; dashboard, API, and authentication responses are never cached. Installation requires HTTPS, except on localhost.
-
-Layouts support mobile, tablet, and desktop. Native dialogs manage focus and Escape dismissal; the country selector supports search and keyboard navigation. `prefers-reduced-motion` disables decorative motion. The Three.js renderer handles unavailable WebGL, disposes resources, and pauses animation outside the viewport or when the page is hidden.
+---
 
 ## Checks
 
@@ -90,21 +119,15 @@ pnpm test
 pnpm build
 ```
 
-Browser tests cover the main user flow, responsive widths, theme persistence, ownership gates, import privacy, export, and the production offline cache:
+End-to-end Playwright tests cover the main flows, responsive layouts, theme persistence, ownership gates, CSV import privacy, export, and offline caching:
 
 ```sh
 pnpm exec playwright install chromium
 pnpm test:e2e
 ```
 
-For an existing system Chromium, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium`. Browser tests assume no live authentication configuration and make no real personal lookups. Actual email/SMS delivery and Google/HIBP authorization need valid provider credentials and must be checked in the configured deployment.
+For an existing system Chromium, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium`. Browser tests make no live external lookups.
 
 ## Deployment
 
-Deploy as a standard Next.js app using `pnpm build` and `pnpm start`, with Node.js 26+, HTTPS, and the environment variables above. Configure Supabase/Google redirects for the final domain. There is no static export because identity verification and discovery run on the server.
-
-The app does not enumerate third-party login forms, close accounts, send deletion requests, or claim to find every account. Users manage accounts directly with each service.
-
-## Account review history
-
-Possible accounts can be reviewed as confirmed, not yours, or uncertain, with a next step and a bounded note. Explicit Save stores the decision in Supabase (`public.account_reviews`, protected by row level security) when configured, or falls back to this browser’s local storage, scoped separately to each signed-in identity and the demo. The footprint export includes review decisions; Clear device reviews removes only the current identity’s history. Malformed records block overwrites and remain available in the export. Reviews record your assessment, not a provider-verified account or a completed deletion. Live discovery still requires configured, verified providers; local checks do not establish live Gmail/HIBP readiness.
+Deploy as a standard server-rendered Next.js app (`pnpm build` && `pnpm start`) with Node.js 26+ and HTTPS. Static export is not supported because identity verification, token refresh, discovery, review storage, and account deletion run on the server.
