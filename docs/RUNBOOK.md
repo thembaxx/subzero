@@ -1,0 +1,85 @@
+# Trace production runbook
+
+What must be true for Trace to work in production, in the order it has to be
+fixed, and how to confirm each step.
+
+## Check the deployment first
+
+```
+curl -s https://subzero.themba.dev/api/health
+```
+
+`ok: true` means every checked capability is configured. When it is false the
+response lists which `id` failed. To see the plain-language reason, set
+`HEALTH_DETAIL_TOKEN` in Vercel and call it again with that value in
+`x-health-token`; the detail is deliberately withheld from anonymous callers.
+
+| Check id               | Failing means                                                                 |
+| ---------------------- | ----------------------------------------------------------------------------- |
+| `supabase-config`      | `NEXT_PUBLIC_SUPABASE_URL` or `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` is unset |
+| `supabase-reachable`   | the Supabase project URL is dead, paused, or wrong                            |
+| `token-store`          | `TRACE_TOKEN_KEY` unset: a connected inbox cannot refresh                     |
+| `google-inbox-refresh` | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` unset                             |
+| `google-oauth-visible` | `GOOGLE_OAUTH_READY=false` is hiding a broken Google client                   |
+| `breach-provider`      | `HIBP_API_KEY` unset: breach lookup off                                       |
+| `account-deletion`     | `SUPABASE_SERVICE_ROLE_KEY` unset: Delete my account unavailable              |
+
+## Step 1 — a live Supabase project (blocking)
+
+`NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` must point
+at a project that exists and resolves. They are build-time public variables:
+change them in Vercel (Production and Preview), then redeploy.
+
+If the old project was deleted or paused, create a new one, then:
+
+1. Enable email sign-in (magic link) with a production SMTP sender; keep the
+   PKCE `ConfirmationURL` template.
+2. Add `https://subzero.themba.dev/auth/callback` (and the preview URLs) to the
+   redirect allowlist and set the Site URL.
+3. Optional: enable phone auth with an SMS provider.
+4. Optional: enable Google OAuth with your own Google Cloud client (below).
+
+Confirm: `curl -s https://subzero.themba.dev/api/auth/providers` returns
+providers, not `{"providers":null}`.
+
+## Step 2 — the review table
+
+Run `supabase/migrations/0001_review_history.sql` against that project
+(SQL editor or `supabase db push`). Without it `/api/reviews` answers 503 and
+the dashboard falls back to per-browser local storage and says so.
+
+Row level security restricts every row to its own `user_id`; the app never needs
+a service-role key for reviews.
+
+## Step 3 — provider token refresh
+
+1. Create a **Web application** OAuth client in Google Cloud. Authorized
+   redirect URI: `https://<project>.supabase.co/auth/v1/callback`.
+2. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+3. Generate `TRACE_TOKEN_KEY`: 32 random bytes, base64url. Per environment, never
+   reused between environments.
+   `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`
+4. Redeploy.
+
+`TRACE_TOKEN_KEY` is already set in Production on Vercel (added 2026-12-29).
+
+## Step 4 — account deletion
+
+`SUPABASE_SERVICE_ROLE_KEY` is server-only and used only by
+`DELETE /api/account` to delete the caller's own auth user. If it is unset,
+Delete my account answers "not available" rather than failing opaquely.
+
+## Step 5 — scan behaviour
+
+- `/api/discovery` is limited to 6 scans per identity per hour (process-local
+  counter; move to a shared store before relying on it as a security control).
+- A connected inbox refreshes from the sealed refresh token when Supabase drops
+  `provider_token`. A revoked grant shows "Connection ended" and offers Reconnect.
+
+## Local checks before deploying
+
+```
+pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm test:e2e
+```
+
+All pass on `themes` at the time of writing.

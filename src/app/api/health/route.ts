@@ -1,0 +1,126 @@
+import { NextResponse } from "next/server";
+
+export const dynamic = "force-dynamic";
+
+/**
+ * `detail` names which capability is misconfigured, which is useful to the
+ * operator and not something to hand an anonymous visitor. With
+ * HEALTH_DETAIL_TOKEN set, detail is only returned to a caller that presents it
+ * in `x-health-token`; the ok flags alone stay public, and carry no secret.
+ */
+function detailAllowed(request: Request): boolean {
+  const expected = process.env.HEALTH_DETAIL_TOKEN;
+  if (!expected) return false;
+  const given = request.headers.get("x-health-token");
+  return Boolean(given) && given === expected;
+}
+
+/**
+ * Deployment self-check for the operator.
+ *
+ * Reports whether each piece of configuration is present and usable, so a
+ * misconfiguration is diagnosable from one request instead of from the shape of
+ * an unrelated failure (a dead Supabase project reads as "no providers" and
+ * looks identical to "sign-in is switched off").
+ *
+ * Never includes a secret, a token, or a user's data: only presence and the
+ * result of a live, unauthenticated reachability probe against Supabase.
+ */
+
+type Check = {
+  id: string;
+  ok: boolean;
+  /** Short, non-sensitive explanation of what is wrong when ok is false. */
+  detail?: string;
+};
+
+export async function GET(request: Request) {
+  const checks: Check[] = [];
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+
+  // 1. Supabase reachable and answering at all.
+  let supabaseOk = false;
+  if (!url || !key) {
+    checks.push({
+      id: "supabase-config",
+      ok: false,
+      detail: "NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY is missing.",
+    });
+  } else {
+    try {
+      const endpoint = new URL("/auth/v1/settings", url);
+      const result = await fetch(endpoint, {
+        headers: { apikey: key },
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
+      });
+      supabaseOk = result.ok;
+      checks.push({
+        id: "supabase-reachable",
+        ok: result.ok,
+        detail: result.ok
+          ? undefined
+          : "The Supabase project did not answer. Its URL may point at a deleted or paused project.",
+      });
+    } catch {
+      checks.push({
+        id: "supabase-reachable",
+        ok: false,
+        detail: "The Supabase host could not be reached at all. Check the project URL in env.",
+      });
+    }
+  }
+
+  // 2. For an enabled Google provider, its OAuth client must actually exist.
+  if (supabaseOk) {
+    const googleReady = process.env.GOOGLE_OAUTH_READY !== "false";
+    const hasClient = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+    checks.push({
+      id: "google-inbox-refresh",
+      ok: hasClient,
+      detail: hasClient
+        ? undefined
+        : "GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET are unset: a connected inbox works once and cannot refresh after sign-in.",
+    });
+    checks.push({
+      id: "google-oauth-visible",
+      ok: googleReady,
+      detail: googleReady
+        ? undefined
+        : "GOOGLE_OAUTH_READY=false hides Google sign-in by configuration.",
+    });
+  }
+
+  // 3. Configuration that only affects one feature, reported regardless.
+  checks.push({
+    id: "token-store",
+    ok: Boolean(process.env.TRACE_TOKEN_KEY),
+    detail: process.env.TRACE_TOKEN_KEY
+      ? undefined
+      : "TRACE_TOKEN_KEY is unset: a connected inbox cannot be refreshed.",
+  });
+  checks.push({
+    id: "breach-provider",
+    ok: Boolean(process.env.HIBP_API_KEY),
+    detail: process.env.HIBP_API_KEY ? undefined : "HIBP_API_KEY is unset: breach lookup is off.",
+  });
+  checks.push({
+    id: "account-deletion",
+    ok: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+    detail: process.env.SUPABASE_SERVICE_ROLE_KEY
+      ? undefined
+      : "SUPABASE_SERVICE_ROLE_KEY is unset: account deletion reports not available.",
+  });
+
+  const ok = checks.every((check) => check.ok);
+  const detailed = detailAllowed(request);
+  return NextResponse.json(
+    {
+      ok,
+      checkedAt: new Date().toISOString(),
+      checks: detailed ? checks : checks.map(({ id, ok: passed }) => ({ id, ok: passed })),
+    },
+    { status: ok ? 200 : 503, headers: { "Cache-Control": "no-store" } },
+  );
+}
