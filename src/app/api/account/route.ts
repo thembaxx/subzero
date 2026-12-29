@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getAdminClient, getServerClient } from "@/lib/supabase/server";
 import { exportUserData } from "@/lib/review-store";
 import { logError, logEvent } from "@/lib/log";
-import { GOOGLE_REFRESH_COOKIE } from "@/lib/provider-token";
+import { clearRefreshCookieOptions, GOOGLE_REFRESH_COOKIE } from "@/lib/provider-token";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -114,11 +114,8 @@ export async function DELETE(request: Request) {
   }
   logEvent({ event: "account.deleted", subject: user.id, outcome: "ok" });
   const response = NextResponse.json({ deleted: true }, { headers: noStore });
-  response.cookies.set(GOOGLE_REFRESH_COOKIE, "", {
-    path: "/",
-    maxAge: 0,
-    httpOnly: true,
-    sameSite: "lax",
-  });
+  const protocol =
+    request.headers.get("x-forwarded-proto") ?? new URL(request.url).protocol.replace(":", "");
+  response.cookies.set(GOOGLE_REFRESH_COOKIE, "", clearRefreshCookieOptions(protocol === "https"));
   return response;
 }

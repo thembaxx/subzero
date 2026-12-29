@@ -43,8 +43,37 @@ export function logEvent(entry: LogEvent): void {
   };
   if (entry.detail) payload.detail = entry.detail.slice(0, 200);
   const line = JSON.stringify(payload);
-  if (entry.outcome === "failed") console.error(line);
-  else console.info(line);
+  if (entry.outcome === "failed") {
+    console.error(line);
+    forwardErrorAlert(line);
+  } else {
+    console.info(line);
+  }
+}
+
+/**
+ * Optional server-only webhook sink for failed events (Slack/Discord/PagerDuty
+ * bridge/generic log collector). Best-effort and non-blocking so an alerting
+ * outage never affects user requests.
+ */
+function forwardErrorAlert(serializedPayload: string): void {
+  const webhookUrl = process.env.ERROR_ALERT_WEBHOOK_URL?.trim();
+  if (!webhookUrl) return;
+  try {
+    const parsed = new URL(webhookUrl);
+    if (parsed.protocol !== "https:") return;
+  } catch {
+    return;
+  }
+  void fetch(webhookUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: serializedPayload,
+    cache: "no-store",
+    signal: AbortSignal.timeout(3000),
+  }).catch(() => {
+    // Deliberately swallowed: console.error already recorded the event.
+  });
 }
 
 export function logError(event: string, subject: string | undefined, error: unknown): void {

@@ -23,6 +23,7 @@ response lists which `id` failed. To see the plain-language reason, set
 | `google-oauth-visible` | `GOOGLE_OAUTH_READY=false` is hiding a broken Google client                   |
 | `breach-provider`      | `HIBP_API_KEY` unset: breach lookup off                                       |
 | `account-deletion`     | `SUPABASE_SERVICE_ROLE_KEY` unset: Delete my account unavailable              |
+| `shared-rate-limit`    | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` unset (local fallback)  |
 
 ## Step 1 — a live Supabase project (blocking)
 
@@ -71,8 +72,13 @@ Delete my account answers "not available" rather than failing opaquely.
 
 ## Step 5 — scan behaviour
 
-- `/api/discovery` is limited to 6 scans per identity per hour (process-local
-  counter; move to a shared store before relying on it as a security control).
+- `/api/discovery` is limited to 6 scans per identity per hour. Set
+  `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` to enforce this across
+  serverless instances; otherwise it falls back to a process-local counter.
+- Set `ERROR_ALERT_WEBHOOK_URL` (HTTPS) to forward structured failed-event JSON
+  (no emails, tokens, or request bodies) to your alerting sink.
+- Set `NEXT_PUBLIC_CONTACT_EMAIL` so `/privacy` displays a contact address for
+  data access, correction, or erasure requests.
 - A connected inbox refreshes from the sealed refresh token when Supabase drops
   `provider_token`. A revoked grant shows "Connection ended" and offers Reconnect.
 

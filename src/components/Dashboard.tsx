@@ -329,9 +329,11 @@ export function Dashboard({
         setError("Sign-out couldn’t be completed. Please try again.");
         return;
       }
-      // Drop the sealed Google refresh cookie too; otherwise a signed-out
-      // browser still holds a usable inbox grant.
-      document.cookie = "trace-gtoken=; Path=/; Max-Age=0; SameSite=Lax";
+      // Expire the httpOnly Google refresh cookie server-side; document.cookie
+      // cannot clear httpOnly cookies.
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(
+        () => undefined,
+      );
     }
     setAccounts([]);
     setReviews([]);
@@ -385,7 +387,6 @@ export function Dashboard({
       });
       const data = (await response.json().catch(() => ({}))) as { error?: string };
       if (!response.ok) throw new Error(data.error ?? "Your account could not be deleted.");
-      document.cookie = "trace-gtoken=; Path=/; Max-Age=0; SameSite=Lax";
       setNotice("Your account was deleted.");
       setAccounts([]);
       setReviews([]);

@@ -1,7 +1,11 @@
+import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { logEvent } from "@/lib/log";
 
 export const dynamic = "force-dynamic";
+
+const PROBE_CACHE_TTL_MS = 60_000;
+let cachedBreachProbe: { key: string; expiresAt: number; check: Check } | null = null;
 
 /**
  * `detail` names which capability is misconfigured, which is useful to the
@@ -11,9 +15,12 @@ export const dynamic = "force-dynamic";
  */
 function detailAllowed(request: Request): boolean {
   const expected = process.env.HEALTH_DETAIL_TOKEN;
-  if (!expected) return false;
   const given = request.headers.get("x-health-token");
-  return Boolean(given) && given === expected;
+  if (!expected || !given) return false;
+  const expectedBytes = Buffer.from(expected);
+  const givenBytes = Buffer.from(given);
+  if (expectedBytes.length !== givenBytes.length) return false;
+  return timingSafeEqual(expectedBytes, givenBytes);
 }
 
 /**
@@ -113,6 +120,16 @@ export async function GET(request: Request) {
       ? undefined
       : "SUPABASE_SERVICE_ROLE_KEY is unset: account deletion reports not available.",
   });
+  const hasSharedLimiter = Boolean(
+    process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN,
+  );
+  checks.push({
+    id: "shared-rate-limit",
+    ok: hasSharedLimiter,
+    detail: hasSharedLimiter
+      ? undefined
+      : "UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN are unset: rate limiting falls back to process-local memory.",
+  });
 
   // 4. The breach key must actually be accepted, not merely present: a key that
   //    is wrong or expired reads as "temporarily unavailable" at scan time, so a
@@ -120,45 +137,58 @@ export async function GET(request: Request) {
   //    `/breachedaccount` is the endpoint that validates a key (it answers 401 for
   //    a bad one; the public `/subscription` and `/breaches` routes answer 200 for
   //    anything). The probe address is a literal test domain, not a real person.
-  if (process.env.HIBP_API_KEY) {
-    try {
-      const res = await fetch(
-        "https://haveibeenpwned.com/api/v3/breachedaccount/trace-health-probe@example.com?truncateResponse=true",
-        {
-          headers: {
-            "hibp-api-key": process.env.HIBP_API_KEY,
-            "user-agent": "Trace-Digital-Footprint",
+  const hibpKey = process.env.HIBP_API_KEY;
+  if (hibpKey) {
+    const now = Date.now();
+    if (
+      cachedBreachProbe &&
+      cachedBreachProbe.key === hibpKey &&
+      cachedBreachProbe.expiresAt > now
+    ) {
+      checks.push(cachedBreachProbe.check);
+    } else {
+      let check: Check;
+      try {
+        const res = await fetch(
+          "https://haveibeenpwned.com/api/v3/breachedaccount/trace-health-probe@example.com?truncateResponse=true",
+          {
+            headers: {
+              "hibp-api-key": hibpKey,
+              "user-agent": "Trace-Digital-Footprint",
+            },
+            cache: "no-store",
+            signal: AbortSignal.timeout(8000),
           },
-          cache: "no-store",
-          signal: AbortSignal.timeout(8000),
-        },
-      );
-      // 200 (breached) or 404 (no match) both mean the key was accepted.
-      const accepted = res.status === 200 || res.status === 404;
-      // Log the status so an operator can tell a refused key (401) from a
-      // rate-limited probe (429) without exposing the key.
-      logEvent({
-        event: "health.breach_key_probe",
-        outcome: accepted ? "ok" : "failed",
-        code: String(res.status),
-      });
-      checks.push({
-        id: "breach-key-accepted",
-        ok: accepted,
-        detail: accepted
-          ? undefined
-          : res.status === 401
-            ? "HIBP_API_KEY was refused by Have I Been Pwned (401). The key is wrong or expired."
-            : res.status === 429
-              ? "Have I Been Pwned rate-limited the probe; the key's status is unknown."
-              : `Have I Been Pwned answered ${res.status} for this key.`,
-      });
-    } catch {
-      checks.push({
-        id: "breach-key-accepted",
-        ok: false,
-        detail: "Have I Been Pwned could not be reached to verify the key.",
-      });
+        );
+        // 200 (breached) or 404 (no match) both mean the key was accepted.
+        const accepted = res.status === 200 || res.status === 404;
+        // Log the status so an operator can tell a refused key (401) from a
+        // rate-limited probe (429) without exposing the key.
+        logEvent({
+          event: "health.breach_key_probe",
+          outcome: accepted ? "ok" : "failed",
+          code: String(res.status),
+        });
+        check = {
+          id: "breach-key-accepted",
+          ok: accepted,
+          detail: accepted
+            ? undefined
+            : res.status === 401
+              ? "HIBP_API_KEY was refused by Have I Been Pwned (401). The key is wrong or expired."
+              : res.status === 429
+                ? "Have I Been Pwned rate-limited the probe; the key's status is unknown."
+                : `Have I Been Pwned answered ${res.status} for this key.`,
+        };
+      } catch {
+        check = {
+          id: "breach-key-accepted",
+          ok: false,
+          detail: "Have I Been Pwned could not be reached to verify the key.",
+        };
+      }
+      cachedBreachProbe = { key: hibpKey, expiresAt: now + PROBE_CACHE_TTL_MS, check };
+      checks.push(check);
     }
   }
 

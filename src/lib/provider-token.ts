@@ -63,3 +63,13 @@ export function refreshCookieOptions(secure: boolean) {
     maxAge: GOOGLE_REFRESH_TTL_SECONDS,
   };
 }
+
+export function clearRefreshCookieOptions(secure: boolean) {
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure,
+    path: "/",
+    maxAge: 0,
+  };
+}

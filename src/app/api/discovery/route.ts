@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { discoverFootprint } from "@/lib/discovery";
 import { getServerClient } from "@/lib/supabase/server";
-import { FixedWindowLimiter } from "@/lib/rate-limit";
+import { SharedFixedWindowLimiter } from "@/lib/rate-limit";
 import { logEvent } from "@/lib/log";
 import {
   GOOGLE_REFRESH_COOKIE,
@@ -16,8 +16,12 @@ export const maxDuration = 90;
  * Per-identity scan budget. Each scan fans out to the paid breach provider and
  * up to 24 Gmail metadata reads, so one authenticated loop must not be able to
  * burn the deployment's provider quota for everyone else.
+ * Uses Upstash Redis when configured, falling back to a process-local window.
  */
-const scanLimiter = new FixedWindowLimiter({ limit: 6, windowMs: 60 * 60 * 1000 });
+const scanLimiter = new SharedFixedWindowLimiter("discovery", {
+  limit: 6,
+  windowMs: 60 * 60 * 1000,
+});
 
 function requestOrigin(request: Request): string {
   const protocol =
@@ -53,7 +57,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const budget = scanLimiter.consume(user.id);
+  const budget = await scanLimiter.consume(user.id);
   if (!budget.allowed) {
     return NextResponse.json(
       {

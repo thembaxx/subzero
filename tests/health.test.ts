@@ -68,6 +68,22 @@ void test("health returns detail only to a caller presenting the detail token", 
   const anonymousBody = (await anonymous.json()) as { checks: { detail?: string }[] };
   assert.ok(anonymousBody.checks.every((check) => check.detail === undefined));
 
+  const wrongLength = await GET(
+    new Request("http://localhost/api/health", {
+      headers: { "x-health-token": "short" },
+    }),
+  );
+  const wrongLengthBody = (await wrongLength.json()) as { checks: { detail?: string }[] };
+  assert.ok(wrongLengthBody.checks.every((check) => check.detail === undefined));
+
+  const wrongValue = await GET(
+    new Request("http://localhost/api/health", {
+      headers: { "x-health-token": "operator-only-tokeX" },
+    }),
+  );
+  const wrongValueBody = (await wrongValue.json()) as { checks: { detail?: string }[] };
+  assert.ok(wrongValueBody.checks.every((check) => check.detail === undefined));
+
   const allowed = await GET(
     new Request("http://localhost/api/health", {
       headers: { "x-health-token": "operator-only-token" },

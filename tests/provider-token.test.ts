@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openSecret, parseSealKey, sealSecret, SealError } from "../src/lib/cookie-crypto";
 import { refreshGoogleAccessToken } from "../src/lib/google-token";
-import { FixedWindowLimiter } from "../src/lib/rate-limit";
+import { FixedWindowLimiter, SharedFixedWindowLimiter } from "../src/lib/rate-limit";
 
 const KEY = new Uint8Array(32).fill(7);
 const OTHER_KEY = new Uint8Array(32).fill(9);
@@ -103,4 +103,58 @@ void test("the scan limiter refuses past its limit and reopens after the window"
   assert.equal(limiter.consume("user-2", start + 20).allowed, true);
   // Window elapsed: allowed again.
   assert.equal(limiter.consume("user-1", start + 1001).allowed, true);
+});
+
+void test("the shared limiter uses Upstash REST pipeline when configured and falls back cleanly", async () => {
+  let count = 0;
+  const shared = new SharedFixedWindowLimiter(
+    "discovery",
+    { limit: 2, windowMs: 60_000 },
+    () => ({ url: "https://redis.example", token: "tok" }),
+    async (input, init) => {
+      assert.equal(input, "https://redis.example/pipeline");
+      assert.equal(init?.method, "POST");
+      const headers = init?.headers as Record<string, string>;
+      assert.equal(headers.Authorization, "Bearer tok");
+      count += 1;
+      return new Response(JSON.stringify([{ result: count }, { result: 1 }]), { status: 200 });
+    },
+  );
+  const first = await shared.consume("user-1", 120_000);
+  assert.equal(first.allowed, true);
+  assert.equal(first.shared, true);
+  assert.equal(first.remaining, 1);
+
+  const second = await shared.consume("user-1", 120_010);
+  assert.equal(second.allowed, true);
+  assert.equal(second.remaining, 0);
+
+  const third = await shared.consume("user-1", 120_020);
+  assert.equal(third.allowed, false);
+  assert.equal(third.shared, true);
+
+  // When Upstash errors, it falls back to the process-local window.
+  const failing = new SharedFixedWindowLimiter(
+    "discovery",
+    { limit: 1, windowMs: 60_000 },
+    () => ({ url: "https://redis.example", token: "tok" }),
+    async () => new Response("error", { status: 503 }),
+  );
+  const fallbackFirst = await failing.consume("user-2", 120_000);
+  assert.equal(fallbackFirst.allowed, true);
+  assert.equal(fallbackFirst.shared, false);
+  const fallbackSecond = await failing.consume("user-2", 120_010);
+  assert.equal(fallbackSecond.allowed, false);
+  assert.equal(fallbackSecond.shared, false);
+
+  // When unconfigured, it uses process-local directly.
+  const unconfigured = new SharedFixedWindowLimiter(
+    "discovery",
+    { limit: 1, windowMs: 60_000 },
+    () => null,
+    async () => {
+      throw new Error("should not fetch");
+    },
+  );
+  assert.equal((await unconfigured.consume("user-3", 120_000)).shared, false);
 });

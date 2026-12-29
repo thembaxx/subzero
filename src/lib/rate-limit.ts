@@ -45,3 +45,71 @@ export class FixedWindowLimiter {
     }
   }
 }
+
+export type UpstashRedisConfig = { url: string; token: string };
+
+export function upstashConfigFromEnv(): UpstashRedisConfig | null {
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  if (!url || !token) return null;
+  return { url: url.replace(/\/+$/, ""), token };
+}
+
+/**
+ * Serverless-safe fixed-window limiter backed by Upstash Redis REST pipeline.
+ * Falls back to the process-local FixedWindowLimiter when Redis is unconfigured
+ * or temporarily unreachable, so metered endpoints stay protected without
+ * turning a Redis outage into a hard outage.
+ */
+export class SharedFixedWindowLimiter {
+  private readonly fallback: FixedWindowLimiter;
+
+  constructor(
+    private readonly namespace: string,
+    private readonly rule: RateLimitRule,
+    private readonly getConfig: () => UpstashRedisConfig | null = upstashConfigFromEnv,
+    private readonly fetcher: typeof fetch = fetch,
+  ) {
+    this.fallback = new FixedWindowLimiter(rule);
+  }
+
+  async consume(key: string, now = Date.now()): Promise<RateLimitResult & { shared: boolean }> {
+    const config = this.getConfig();
+    if (!config) return { ...this.fallback.consume(key, now), shared: false };
+
+    const bucket = Math.floor(now / this.rule.windowMs);
+    const redisKey = `trace:rl:${this.namespace}:${key}:${bucket}`;
+    const windowEndsAt = (bucket + 1) * this.rule.windowMs;
+    const ttlMs = Math.max(1000, windowEndsAt - now);
+
+    try {
+      const response = await this.fetcher(`${config.url}/pipeline`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${config.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify([
+          ["INCR", redisKey],
+          ["PEXPIRE", redisKey, ttlMs, "NX"],
+        ]),
+        cache: "no-store",
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!response.ok) return { ...this.fallback.consume(key, now), shared: false };
+      const data = (await response.json()) as Array<{ result?: unknown }>;
+      const count = Number(data?.[0]?.result);
+      if (!Number.isFinite(count) || count < 1) {
+        return { ...this.fallback.consume(key, now), shared: false };
+      }
+      return {
+        allowed: count <= this.rule.limit,
+        remaining: Math.max(0, this.rule.limit - count),
+        retryAfterSeconds: Math.max(1, Math.ceil(ttlMs / 1000)),
+        shared: true,
+      };
+    } catch {
+      return { ...this.fallback.consume(key, now), shared: false };
+    }
+  }
+}
