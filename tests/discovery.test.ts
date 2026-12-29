@@ -2,8 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   discoverFootprint,
+  forgetHibpRefusal,
+  hibpKeyRecentlyRefused,
   scanBreaches,
   scanBreachesXon,
+  scanBreachChain,
   scanMailbox,
 } from "../src/lib/discovery";
 
@@ -126,6 +129,45 @@ void test("a refused HIBP key falls through to XposedOrNot instead of reporting 
   assert.match(breach?.message ?? "", /XposedOrNot/i);
   assert.equal(result.accounts.length, 1);
   assert.equal(result.accounts[0].domain, "adobe.com");
+});
+
+void test("a refused HIBP key is not retried on every scan, and a fixed key is picked up", async () => {
+  forgetHibpRefusal();
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (url) => {
+    const value = requestUrl(url);
+    calls.push(value);
+    if (value.includes("haveibeenpwned.com")) return json({ statusCode: 401 }, 401);
+    return json({ Error: "Not found", email: null });
+  };
+  // First scan pays the 401, then falls through.
+  const first = await scanBreachChain("owner@example.com", "bad-key", fetcher);
+  assert.equal(first.provider, "xposedornot");
+  assert.equal(calls.filter((u) => u.includes("haveibeenpwned.com")).length, 1);
+  // A second scan with the same refused key skips HIBP entirely.
+  await scanBreachChain("owner@example.com", "bad-key", fetcher);
+  assert.equal(calls.filter((u) => u.includes("haveibeenpwned.com")).length, 1);
+  // A different key is tried: a corrected deployment works without waiting.
+  assert.equal(hibpKeyRecentlyRefused("bad-key"), true);
+  assert.equal(hibpKeyRecentlyRefused("another-key"), false);
+  forgetHibpRefusal();
+});
+
+void test("a rate-limited HIBP call is transient and stays retryable", async () => {
+  forgetHibpRefusal();
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (url) => {
+    const value = requestUrl(url);
+    calls.push(value);
+    if (value.includes("haveibeenpwned.com")) return json({}, 429);
+    return json({ Error: "Not found", email: null });
+  };
+  await scanBreachChain("owner@example.com", "rate-limited-key", fetcher);
+  await scanBreachChain("owner@example.com", "rate-limited-key", fetcher);
+  // Two scans, two HIBP attempts: a 429 is an outage, not a config fault.
+  assert.equal(calls.filter((u) => u.includes("haveibeenpwned.com")).length, 2);
+  assert.equal(hibpKeyRecentlyRefused("rate-limited-key"), false);
+  forgetHibpRefusal();
 });
 
 void test("breach rate limits become explicit source failures, never clean results", async () => {

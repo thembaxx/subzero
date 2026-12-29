@@ -21,7 +21,10 @@ response lists which `id` failed. To see the plain-language reason, set
 | `token-store`          | `TRACE_TOKEN_KEY` unset: a connected inbox cannot refresh                     |
 | `google-inbox-refresh` | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` unset                             |
 | `google-oauth-visible` | `GOOGLE_OAUTH_READY=false` is hiding a broken Google client                   |
-| `breach-provider`      | `HIBP_API_KEY` unset: breach lookup off                                       |
+| `breach-provider`      | `HIBP_API_KEY` unset (informational: XposedOrNot covers it)                   |
+| `breach-key-accepted`  | `HIBP_API_KEY` refused, 401 (informational)                                   |
+| `breach-fallback`      | XposedOrNot free tier challenged or unreachable (informational)               |
+| `breach-source`        | neither breach provider answered (the only required breach check)             |
 | `account-deletion`     | `SUPABASE_SERVICE_ROLE_KEY` unset: Delete my account unavailable              |
 | `shared-rate-limit`    | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` unset (local fallback)  |
 
@@ -86,6 +89,10 @@ Delete my account answers "not available" rather than failing opaquely.
   data access, correction, or erasure requests.
 - A connected inbox refreshes from the sealed refresh token when Supabase drops
   `provider_token`. A revoked grant shows "Connection ended" and offers Reconnect.
+- Breach lookups try Have I Been Pwned when a key works, then the free
+  XposedOrNot source. A refused HIBP key (401/403) is remembered for 10 minutes
+  so scans stop paying a wasted round trip, while a corrected key is picked up
+  without a redeploy. A 429 stays retryable.
 
 ## Local checks before deploying
 

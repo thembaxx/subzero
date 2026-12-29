@@ -5,6 +5,29 @@ type Fetcher = typeof fetch;
 
 class ProviderError extends Error {}
 
+/**
+ * A refused HIBP key (401/403) is a configuration fault, not a transient outage.
+ * Retrying it on every scan wastes a provider round trip and leaves a wasted
+ * 401 in the ledger. Remember the refusal per key for a short window: long
+ * enough that scans stop paying it, short enough that a corrected key starts
+ * working without a redeploy.
+ */
+const HIBP_REFUSAL_TTL_MS = 10 * 60 * 1000;
+let refusedHibpKey: { key: string; until: number } | null = null;
+
+export function hibpKeyRecentlyRefused(key: string, now = Date.now()): boolean {
+  return refusedHibpKey !== null && refusedHibpKey.key === key && refusedHibpKey.until > now;
+}
+
+function noteHibpRefusal(key: string, now = Date.now()): void {
+  refusedHibpKey = { key, until: now + HIBP_REFUSAL_TTL_MS };
+}
+
+/** Test seam: clears the module-level refusal so cases stay independent. */
+export function forgetHibpRefusal(): void {
+  refusedHibpKey = null;
+}
+
 async function providerGet(url: string, headers: Record<string, string>, fetcher: Fetcher) {
   return fetcher(url, { headers, cache: "no-store", signal: AbortSignal.timeout(10_000) });
 }
@@ -94,14 +117,18 @@ export async function scanBreaches(
   // 401 means the deployment's HIBP_API_KEY is wrong or expired. That is a
   // config problem, not "temporarily unavailable", and the operator needs to
   // see it rather than a vague retry-later message.
-  if (response.status === 401)
+  if (response.status === 401) {
+    noteHibpRefusal(apiKey);
     throw new ProviderError(
       "Breach lookups are not working: this deployment’s Have I Been Pwned key was refused.",
     );
-  if (response.status === 403)
+  }
+  if (response.status === 403) {
+    noteHibpRefusal(apiKey);
     throw new ProviderError(
       "Breach lookups are not working: this deployment’s Have I Been Pwned plan does not include this request.",
     );
+  }
   if (response.status === 429)
     throw new ProviderError("The breach provider is busy. Please try again later.");
   if (!response.ok) throw new ProviderError("Breach checks are temporarily unavailable.");
@@ -193,7 +220,7 @@ export async function scanBreachChain(
   allowXon = true,
 ): Promise<{ accounts: Account[]; provider: BreachProvider; failed: string[] }> {
   const failed: string[] = [];
-  if (hibpKey) {
+  if (hibpKey && !hibpKeyRecentlyRefused(hibpKey)) {
     try {
       return { accounts: await scanBreaches(email, hibpKey, fetcher), provider: "hibp", failed };
     } catch (error) {
