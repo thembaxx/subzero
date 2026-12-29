@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { logEvent } from "@/lib/log";
 
 export const dynamic = "force-dynamic";
 
@@ -134,6 +135,13 @@ export async function GET(request: Request) {
       );
       // 200 (breached) or 404 (no match) both mean the key was accepted.
       const accepted = res.status === 200 || res.status === 404;
+      // Log the status so an operator can tell a refused key (401) from a
+      // rate-limited probe (429) without exposing the key.
+      logEvent({
+        event: "health.breach_key_probe",
+        outcome: accepted ? "ok" : "failed",
+        code: String(res.status),
+      });
       checks.push({
         id: "breach-key-accepted",
         ok: accepted,

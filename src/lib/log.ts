@@ -1,4 +1,7 @@
-import "server-only";
+// No `server-only`: the logger writes one JSON line to the console and holds no
+// secret, and dropping the guard keeps routes that import it unit-testable.
+// Never import this into a client component: it would ship the log format and
+// encourage passing user data to the browser console.
 
 /**
  * Structured server logging for the operator. Emits one JSON object per line so
