@@ -116,7 +116,10 @@ export async function GET(request: Request) {
   checks.push({
     id: "breach-provider",
     ok: Boolean(process.env.HIBP_API_KEY),
-    detail: process.env.HIBP_API_KEY ? undefined : "HIBP_API_KEY is unset: breach lookup is off.",
+    informational: true,
+    detail: process.env.HIBP_API_KEY
+      ? undefined
+      : "HIBP_API_KEY is unset: breach checks use the free XposedOrNot source.",
   });
   checks.push({
     id: "account-deletion",
@@ -143,6 +146,7 @@ export async function GET(request: Request) {
   //    a bad one; the public `/subscription` and `/breaches` routes answer 200 for
   //    anything). The probe address is a literal test domain, not a real person.
   const hibpKey = process.env.HIBP_API_KEY;
+  let hibpAccepted: boolean | undefined;
   if (hibpKey) {
     const now = Date.now();
     if (
@@ -150,7 +154,8 @@ export async function GET(request: Request) {
       cachedBreachProbe.key === hibpKey &&
       cachedBreachProbe.expiresAt > now
     ) {
-      checks.push(cachedBreachProbe.check);
+      hibpAccepted = cachedBreachProbe.check.ok;
+      checks.push({ ...cachedBreachProbe.check, informational: true });
     } else {
       let check: Check;
       try {
@@ -193,10 +198,12 @@ export async function GET(request: Request) {
         };
       }
       cachedBreachProbe = { key: hibpKey, expiresAt: now + PROBE_CACHE_TTL_MS, check };
-      checks.push(check);
+      hibpAccepted = check.ok;
+      checks.push({ ...check, informational: true });
     }
   }
 
+  let fallbackUsable = false;
   // 5. The free fallback provider. No key required, so this only reports
   //    whether it is answering right now: its free tier is per-IP and sits
   //    behind Cloudflare, so a serverless deployment can get challenged.
@@ -210,17 +217,17 @@ export async function GET(request: Request) {
       },
     );
     const contentType = res.headers.get("content-type") ?? "";
-    const usable = res.ok && !contentType.includes("text/html");
+    fallbackUsable = res.ok && !contentType.includes("text/html");
     logEvent({
       event: "health.breach_fallback_probe",
-      outcome: usable ? "ok" : "failed",
+      outcome: fallbackUsable ? "ok" : "failed",
       code: String(res.status),
     });
     checks.push({
       id: "breach-fallback",
-      ok: usable,
+      ok: fallbackUsable,
       informational: true,
-      detail: usable
+      detail: fallbackUsable
         ? undefined
         : res.status === 429 || contentType.includes("text/html")
           ? "XposedOrNot's free tier challenged this server (per-IP Cloudflare limit). The breach source may fail when HIBP is unavailable."
@@ -234,6 +241,18 @@ export async function GET(request: Request) {
       detail: "XposedOrNot could not be reached from this server.",
     });
   }
+
+  // What actually matters is that the breach capability works at all, through
+  // either provider. A refused or absent HIBP key no longer reads as a
+  // deployment fault while the free source is answering.
+  const breachAvailable = hibpAccepted === true || fallbackUsable;
+  checks.push({
+    id: "breach-source",
+    ok: breachAvailable,
+    detail: breachAvailable
+      ? undefined
+      : "No breach provider answered: Have I Been Pwned is unavailable and the free XposedOrNot source was challenged or unreachable.",
+  });
 
   // Only required checks decide the overall verdict.
   const ok = checks.every((check) => check.ok || check.informational);

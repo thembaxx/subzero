@@ -35,6 +35,11 @@ If the old project was deleted or paused, create a new one, then:
 
 1. Enable email sign-in (magic link) with a production SMTP sender; keep the
    PKCE `ConfirmationURL` template.
+   For **email one-time PIN** sign-in, add `{{ .Token }}` to the Magic link
+   email template in Supabase Auth → Email Templates. Supabase decides whether a
+   user receives a link or a code from the template: without that shortcode no
+   code is sent, and the "Enter a code instead" path has nothing to accept. Add
+   it to the Confirm sign-up template too so a new user gets a code as well.
 2. Add `https://subzero.themba.dev/auth/callback` (and the preview URLs) to the
    redirect allowlist and set the Site URL.
 3. Optional: enable phone auth with an SMS provider.

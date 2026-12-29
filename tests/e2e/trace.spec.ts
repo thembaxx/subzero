@@ -11,6 +11,16 @@ test("landing, themes, verification entry, and country search work", async ({ pa
       body: JSON.stringify({ providers: { email: true, phone: true, google: false } }),
     }),
   );
+  // Keep the submit offline and deterministic whether or not the machine has
+  // live Supabase credentials: a configured deployment would otherwise send a
+  // real sign-in email, and no deployment would show a different message.
+  await page.route("**/auth/v1/otp**", (route) =>
+    route.fulfill({
+      status: 400,
+      contentType: "application/json",
+      body: JSON.stringify({ code: "validation_failed", msg: "probe" }),
+    }),
+  );
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("You’re online.Know where.");
   await page.getByRole("button", { name: "Toggle color theme" }).first().click();
@@ -31,10 +41,31 @@ test("landing, themes, verification entry, and country search work", async ({ pa
   await dialog.getByRole("button", { name: "Email address", exact: true }).click();
   await dialog.getByLabel("Your email address").fill("owner@example.com");
   await dialog.getByRole("button", { name: "Send me a magic link" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("Sign-in is not configured");
+  await expect(dialog.getByRole("alert")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).not.toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("email code entry is reachable from the sign-in dialog", async ({ page }) => {
+  await page.route("**/api/auth/providers", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ providers: { email: true, phone: false, google: false } }),
+    }),
+  );
+  // Pretend the code was sent, without touching a real mailbox or network.
+  await page.route("**/auth/v1/otp**", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: "{}" }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Find my footprint" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Sign in to Trace" });
+  await dialog.getByLabel("Your email address").fill("owner@example.com");
+  await dialog.getByRole("button", { name: "Send me a magic link" }).click();
+  await dialog.getByRole("button", { name: "Enter a code instead" }).click();
+  await expect(dialog.getByLabel("Verification code")).toBeVisible();
 });
 
 test("demo accounts can be filtered, reviewed, imported, and exported", async ({ page }) => {
