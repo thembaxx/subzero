@@ -1,4 +1,4 @@
-import { test } from "node:test";
+﻿import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   discoverFootprint,
@@ -9,6 +9,7 @@ import {
   scanBreachChain,
   scanMailbox,
 } from "../src/lib/discovery";
+import { forgetXonBackoff } from "../src/lib/xon-backoff";
 
 function requestUrl(value: RequestInfo | URL) {
   return typeof value === "string" ? value : value instanceof URL ? value.href : value.url;
@@ -53,6 +54,7 @@ void test("mailbox discovery requests sender metadata only and deduplicates doma
 });
 
 void test("phone-only sessions do not trigger email or mailbox discovery", async () => {
+  forgetXonBackoff();
   const fetcher: typeof fetch = async () => {
     throw new Error("Should never fetch");
   };
@@ -65,6 +67,7 @@ void test("phone-only sessions do not trigger email or mailbox discovery", async
 });
 
 void test("missing credentials are distinct from a successful empty result", async () => {
+  forgetXonBackoff();
   // No email at all: nothing to look up, so no source may claim it checked anything.
   const result = await discoverFootprint({});
   assert.ok(result.sources.every((source) => source.status !== "complete"));
@@ -104,6 +107,7 @@ void test("a fresh token still wins over an expired marker and the scan runs", a
 });
 
 void test("a refused HIBP key falls through to XposedOrNot instead of reporting no breaches", async () => {
+  forgetXonBackoff();
   const result = await discoverFootprint({
     email: "owner@example.com",
     hibpKey: "bad-key",
@@ -132,6 +136,7 @@ void test("a refused HIBP key falls through to XposedOrNot instead of reporting 
 });
 
 void test("a refused HIBP key is not retried on every scan, and a fixed key is picked up", async () => {
+  forgetXonBackoff();
   forgetHibpRefusal();
   const calls: string[] = [];
   const fetcher: typeof fetch = async (url) => {
@@ -154,6 +159,7 @@ void test("a refused HIBP key is not retried on every scan, and a fixed key is p
 });
 
 void test("a rate-limited HIBP call is transient and stays retryable", async () => {
+  forgetXonBackoff();
   forgetHibpRefusal();
   const calls: string[] = [];
   const fetcher: typeof fetch = async (url) => {
@@ -171,6 +177,7 @@ void test("a rate-limited HIBP call is transient and stays retryable", async () 
 });
 
 void test("breach rate limits become explicit source failures, never clean results", async () => {
+  forgetXonBackoff();
   const result = await discoverFootprint({
     email: "owner@example.com",
     hibpKey: "not-a-real-key",
@@ -191,6 +198,7 @@ void test("breach rate limits become explicit source failures, never clean resul
 });
 
 void test("an XposedOrNot clean address is HTTP 200 with an Error field, read as no match", async () => {
+  forgetXonBackoff();
   const accounts = await scanBreachesXon("clean-probe@example.com", async () =>
     json({ Error: "Not found", email: null }),
   );
@@ -198,6 +206,7 @@ void test("an XposedOrNot clean address is HTTP 200 with an Error field, read as
 });
 
 void test("an XposedOrNot Cloudflare challenge is a busy failure, never a clean result", async () => {
+  forgetXonBackoff();
   await assert.rejects(
     scanBreachesXon(
       "owner@example.com",
@@ -224,6 +233,7 @@ void test("an XposedOrNot Cloudflare challenge is a busy failure, never a clean 
 });
 
 void test("XposedOrNot breaches map to Trace accounts and drop unsafe domains", async () => {
+  forgetXonBackoff();
   const accounts = await scanBreachesXon("owner@example.com", async () =>
     json({
       status: "success",

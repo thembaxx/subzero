@@ -1,4 +1,5 @@
 import { describeDomain, mergeAccounts, validDomain } from "./accounts";
+import { isXonCoolingDown, noteXonRateLimited } from "./xon-backoff";
 import type { Account, BreachProvider, DiscoveryResult, SourceStatus } from "./types";
 
 type Fetcher = typeof fetch;
@@ -152,6 +153,11 @@ export async function scanBreaches(
 }
 
 export async function scanBreachesXon(email: string, fetcher: Fetcher = fetch): Promise<Account[]> {
+  // A recent 429/challenge means the shared per-IP budget is spent. Failing
+  // fast keeps the next scan from spending more of it for the same answer.
+  if (isXonCoolingDown()) {
+    throw new ProviderError("The free breach provider is busy right now. Try again shortly.");
+  }
   const response = await providerGet(
     `https://api.xposedornot.com/v1/check-email/${encodeURIComponent(email)}?details=true`,
     { "user-agent": "Trace-Digital-Footprint" },
@@ -161,6 +167,7 @@ export async function scanBreachesXon(email: string, fetcher: Fetcher = fetch): 
   // challenge page, never JSON. Treat that as busy, never as "no breaches".
   const contentType = response.headers.get("content-type") ?? "";
   if (response.status === 429 || response.status === 403 || contentType.includes("text/html")) {
+    noteXonRateLimited();
     throw new ProviderError("The free breach provider is busy right now. Try again shortly.");
   }
   if (!response.ok) throw new ProviderError("Breach checks are temporarily unavailable.");

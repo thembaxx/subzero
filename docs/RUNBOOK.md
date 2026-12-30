@@ -103,6 +103,14 @@ Delete my account answers "not available" rather than failing opaquely.
   XposedOrNot source. A refused HIBP key (401/403) is remembered for 10 minutes
   so scans stop paying a wasted round trip, while a corrected key is picked up
   without a redeploy. A 429 stays retryable.
+- XposedOrNot's free tier is per IP, not per key: **2/second, 25/hour, 100/day**
+  for `check-email`. A serverless deployment shares one IP across every scan and
+  its health probe, so a 429 or Cloudflare challenge starts a 10-minute cooldown
+  (`src/lib/xon-backoff.ts`) during which scans fail fast instead of spending
+  more of the same budget. The `/api/health` fallback probe is cached 15 minutes
+  (not 60s) for the same reason and pushes to 30 minutes after a 429. If you see
+  `breach-fallback` failing repeatedly while `breach-source` is ok, the hourly
+  cap is the likely cause; a paid xonAPI+ key or an HIBP key removes it.
 
 ## Local checks before deploying
 

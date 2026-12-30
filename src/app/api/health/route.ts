@@ -1,17 +1,22 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { logEvent } from "@/lib/log";
+import { isXonCoolingDown, noteXonRateLimited } from "@/lib/xon-backoff";
 
 export const dynamic = "force-dynamic";
 
 const PROBE_CACHE_TTL_MS = 60_000;
 let cachedBreachProbe: { key: string; expiresAt: number; check: Check } | null = null;
 /**
- * The free fallback provider is probed unauthenticated on every /api/health
- * call, and its free tier is per-IP behind Cloudflare. Without this cache a
- * loop of health checks is enough to get the deployment challenged and take
- * the fallback away from real scans.
+ * The free fallback provider is probed unauthenticated from /api/health, and
+ * its free tier is per-IP behind Cloudflare: 2/second, 25/hour, 100/day for
+ * check-email. Probing every 60s would spend 60 requests an hour against a
+ * 25/hour cap, so the TTL is longer than the keyed probe's and a 429 pushes
+ * the next probe further out. A short cache at 60s was not enough: the cap is
+ * an hour, not a minute.
  */
+const FALLBACK_PROBE_TTL_MS = 15 * 60 * 1000;
+const FALLBACK_PROBE_BACKOFF_MS = 30 * 60 * 1000;
 let cachedFallbackProbe: {
   expiresAt: number;
   ok: boolean;
@@ -220,9 +225,20 @@ export async function GET(request: Request) {
   // 5. The free fallback provider. No key required, so this only reports
   //    whether it is answering right now: its free tier is per-IP and sits
   //    behind Cloudflare, so a serverless deployment can get challenged.
-  //    Cached for the same 60s as the keyed probe: an unauthenticated caller
-  //    must not be able to trigger one outbound call per GET.
-  if (cachedFallbackProbe && cachedFallbackProbe.expiresAt > Date.now()) {
+  //    Long TTL (15 min, not 60s) because the published cap is 25/hour per IP
+  //    and this probe shares that IP with every user scan.
+  if (isXonCoolingDown()) {
+    // A scan just saw a 429: report the provider as busy without spending
+    // another request from the same per-IP budget to confirm it.
+    fallbackUsable = false;
+    checks.push({
+      id: "breach-fallback",
+      ok: false,
+      informational: true,
+      detail:
+        "XposedOrNot's free tier challenged this server (per-IP Cloudflare limit). The breach source may fail when HIBP is unavailable.",
+    });
+  } else if (cachedFallbackProbe && cachedFallbackProbe.expiresAt > Date.now()) {
     fallbackUsable = cachedFallbackProbe.ok;
     checks.push({
       id: "breach-fallback",
@@ -244,13 +260,18 @@ export async function GET(request: Request) {
       const contentType = res.headers.get("content-type") ?? "";
       const challenged = contentType.includes("text/html");
       fallbackUsable = res.ok && !challenged;
+      if (res.status === 429 || challenged) noteXonRateLimited();
       logEvent({
         event: "health.breach_fallback_probe",
         outcome: fallbackUsable ? "ok" : "failed",
         code: String(res.status),
       });
       probe = {
-        expiresAt: Date.now() + PROBE_CACHE_TTL_MS,
+        // A 429 or challenge means the shared per-IP budget is spent; push the
+        // next probe further out so the health check does not keep asking.
+        expiresAt:
+          Date.now() +
+          (res.status === 429 || challenged ? FALLBACK_PROBE_BACKOFF_MS : FALLBACK_PROBE_TTL_MS),
         ok: fallbackUsable,
         status: res.status,
         challenged,
@@ -263,7 +284,7 @@ export async function GET(request: Request) {
     } catch {
       fallbackUsable = false;
       probe = {
-        expiresAt: Date.now() + PROBE_CACHE_TTL_MS,
+        expiresAt: Date.now() + FALLBACK_PROBE_TTL_MS,
         ok: false,
         detail: "XposedOrNot could not be reached from this server.",
       };
