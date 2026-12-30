@@ -53,6 +53,10 @@ const COUNTRY_SUFFIXES = new Set([
 ]);
 
 export function validDomain(value: string): boolean {
+  // Provider payloads are untrusted: a breach with no Domain field arrives as
+  // undefined, and an unguarded .length here would throw and take down the
+  // whole mapping loop.
+  if (typeof value !== "string" || !value) return false;
   return (
     value.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(value)
   );

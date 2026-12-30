@@ -86,7 +86,18 @@ export async function POST(request: Request) {
       .map((part) => part.trim())
       .find((part) => part.startsWith(`${GOOGLE_REFRESH_COOKIE}=`))
       ?.slice(GOOGLE_REFRESH_COOKIE.length + 1);
-    const stored = await readRefreshToken(sealed ? decodeURIComponent(sealed) : undefined, user.id);
+    // A cookie set by something else, or a truncated one, can carry invalid
+    // percent-encoding; decodeURIComponent would throw and fail the whole scan
+    // before it starts. An undecodable cookie is simply treated as absent.
+    let decoded: string | undefined;
+    if (sealed) {
+      try {
+        decoded = decodeURIComponent(sealed);
+      } catch {
+        decoded = undefined;
+      }
+    }
+    const stored = await readRefreshToken(decoded, user.id);
     if (stored.status === "ok" && stored.token) {
       const refreshed = await refreshGoogleAccessToken(googleOAuthClient(), stored.token);
       googleToken = refreshed.ok ? refreshed.accessToken : null;

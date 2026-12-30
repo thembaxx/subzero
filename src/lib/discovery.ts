@@ -1,5 +1,6 @@
 import { describeDomain, mergeAccounts, validDomain } from "./accounts";
 import { isXonCoolingDown, noteXonRateLimited } from "./xon-backoff";
+import { isoDateOnly, loadXonCatalogue } from "./xon-catalogue";
 import type { Account, BreachProvider, DiscoveryResult, SourceStatus } from "./types";
 
 type Fetcher = typeof fetch;
@@ -141,6 +142,8 @@ export async function scanBreaches(
     DataClasses: string[];
   }[] = await response.json();
   return breaches
+    // A variation in the payload (a breach with no Domain field) must not throw
+    // and lose every other breach in the list.
     .filter((breach) => validDomain(breach.Domain))
     .map((breach) => ({
       id: `breach-${breach.Name}`,
@@ -191,11 +194,21 @@ export async function scanBreachesXon(email: string, fetcher: Fetcher = fetch): 
   if (data.Error === "Not found") return [];
   const details = data.breach_details;
   if (!Array.isArray(details) || !details.length) return [];
+  // check-email leaves breach_date empty and returns "Unknown" as the company
+  // for some breaches; the catalogue carries the real date and domain.
+  const catalogue = await loadXonCatalogue(fetcher);
   const accounts: Account[] = [];
   for (const breach of details) {
-    const domain = breach.company?.name?.toLowerCase();
     const name = breach.name;
-    if (!name || !domain || !validDomain(domain)) continue;
+    if (!name) continue;
+    const entry = catalogue?.get(name);
+    // Prefer the catalogue's domain: check-email reports "Unknown" for some
+    // breaches whose catalogue row has the real hostname. Records with no valid
+    // domain from either source are skipped, as before — a fabricated domain
+    // would render a dead "Visit the service" link.
+    const domain =
+      catalogueDomain(entry?.domain) ?? catalogueDomain(breach.company?.name?.toLowerCase());
+    if (!domain) continue;
     accounts.push({
       id: `breach-${name}`,
       ...describeDomain(domain),
@@ -204,12 +217,18 @@ export async function scanBreachesXon(email: string, fetcher: Fetcher = fetch): 
         "XposedOrNot reports this verified email in a known breach. This does not confirm an active account.",
       exposure: {
         title: name,
-        date: breach.breach_date || "",
+        date: isoDateOnly(breach.breach_date) || isoDateOnly(entry?.breachedDate),
         dataClasses: Array.isArray(breach.exposed_data) ? breach.exposed_data : [],
       },
     });
   }
   return accounts;
+}
+
+/** The catalogue's domain, when it is a real hostname rather than "Unknown". */
+function catalogueDomain(value: string | undefined): string | undefined {
+  const trimmed = value?.trim().toLowerCase();
+  return trimmed && validDomain(trimmed) ? trimmed : undefined;
 }
 
 /**
