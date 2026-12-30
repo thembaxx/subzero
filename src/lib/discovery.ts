@@ -244,7 +244,11 @@ export async function scanBreachChain(
   allowXon = true,
 ): Promise<{ accounts: Account[]; provider: BreachProvider; failed: string[] }> {
   const failed: string[] = [];
-  if (hibpKey && !hibpKeyRecentlyRefused(hibpKey)) {
+  if (hibpKey && hibpKeyRecentlyRefused(hibpKey)) {
+    // The key was tried and refused recently: don't spend another request on it,
+    // but still attribute the failure if no fallback answers.
+    failed.push("Have I Been Pwned is unavailable (the key was refused recently).");
+  } else if (hibpKey) {
     try {
       return { accounts: await scanBreaches(email, hibpKey, fetcher), provider: "hibp", failed };
     } catch (error) {

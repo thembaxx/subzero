@@ -1,0 +1,41 @@
+name: Sync themes with main
+
+# Vercel's Production Branch for this project is `themes`, while GitHub's
+# default branch and CI run on `main`. Without this, a merge to main never
+# reaches production. This fast-forwards `themes` to `main` on every push, and
+# refuses to do anything if `themes` has commits `main` lacks.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-themes
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fast-forward themes to main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main themes
+          if [ "$(git rev-list --count origin/themes ^origin/main)" != "0" ]; then
+            echo "themes has commits not in main; leaving it alone for a human to reconcile"
+            exit 0
+          fi
+          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            origin/main:refs/heads/themes

@@ -307,7 +307,9 @@ export async function GET(request: Request) {
     ok: breachAvailable,
     detail: breachAvailable
       ? undefined
-      : "No breach provider answered: Have I Been Pwned is unavailable and the free XposedOrNot source was challenged or unreachable.",
+      : hibpKey
+        ? "No breach provider answered: Have I Been Pwned is unavailable and the free XposedOrNot source was challenged or unreachable."
+        : "No breach provider answered: no Have I Been Pwned key is configured and the free XposedOrNot source was challenged or unreachable.",
   });
 
   // Only required checks decide the overall verdict.
