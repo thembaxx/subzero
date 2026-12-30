@@ -51,34 +51,84 @@ export default function Privacy() {
         </p>
         <h2>Breach records tell part of the story.</h2>
         <p>
-          When the deployment has a Have I Been Pwned API key, your verified email address is sent
-          to that provider to check known breach records. Results can include affected services,
-          breach dates, and data categories. A historic breach does not confirm an active account,
-          and no match does not guarantee your information has never been exposed. Phone breach
-          discovery is not supported.
+          To check known breach records, your verified email address is sent to a third-party breach
+          provider. Which one answers depends on the deployment and on availability:
+        </p>
+        <ul>
+          <li>
+            <strong>Have I Been Pwned</strong> (haveibeenpwned.com) when the deployment has a
+            working API key for it.
+          </li>
+          <li>
+            <strong>XposedOrNot</strong> (xposedornot.com), a free source, when no Have I Been Pwned
+            key is configured, when the key is refused or expired, or when Have I Been Pwned cannot
+            be reached. It receives the same email address and returns known breach records.
+          </li>
+        </ul>
+        <p>
+          Results can include affected services, breach dates, and data categories. A historic
+          breach does not confirm an active account, and no match does not guarantee your
+          information has never been exposed. Phone breach discovery is not supported. Both
+          providers process the request under their own privacy policies.
         </p>
         <h2>Your CSV stays close.</h2>
         <p>
           CSV imports are processed in this browser. Trace extracts website domains and discards
-          password, username, and note fields. The file is never uploaded. Imported results and
-          review marks remain in the current page session and disappear when the page is reloaded.
+          password, username, and note fields. The file is never uploaded. Imported account results
+          remain in the current page session and disappear when the page is reloaded.
         </p>
         <h2>A little less to keep.</h2>
         <p>
-          This app does not write scan results to an application database. Results remain in memory
-          for the current visit. Signing in uses Supabase session cookies; your theme preference is
-          stored locally. The service worker caches only the public offline page and icons, never
-          dashboard, authentication, or API responses.
+          This app does not write raw scan results to an application database; discovered accounts
+          remain in memory for the current visit. When review storage is configured, explicitly
+          saved review decisions (account domain, decision, next step, note, and date) are stored in
+          the deployment’s Supabase database protected by row level security so only your verified
+          account can read or change them. If server review storage is unavailable, reviews fall
+          back to this browser’s local storage, separately for each identity and the demo. Saved
+          review notes are not encrypted; avoid passwords or sensitive details and clear them when
+          using a shared browser.
+        </p>
+        <p>
+          Signing in uses Supabase session cookies; your theme preference is stored locally. When
+          you connect a Google inbox and token refresh is configured, Trace stores the Google
+          refresh token encrypted (AES-256-GCM, bound to your user ID) in an <code>httpOnly</code>{" "}
+          cookie so browser scripts cannot read it. Signing out or deleting your account clears this
+          cookie on the server. The service worker caches only the public offline page and icons,
+          never dashboard, authentication, or API responses.
+        </p>
+        <p>
+          You can download a copy of the account data Trace holds with{" "}
+          <strong>Export my data</strong> in the dashboard sidebar. When account deletion is enabled
+          on the deployment, <strong>Delete my account</strong> removes your Trace account and
+          cascades to your saved reviews.
         </p>
         <p>
           External data providers and the hosting service process requests under their own privacy
-          policies. The app includes no advertising, analytics, or tracking scripts. Downloading a
-          report creates a file on your device, which you control.
+          policies. The app uses Vercel Analytics for aggregate page-view metrics and includes no
+          advertising scripts. Downloading a report creates a file on your device, which you
+          control.
         </p>
         <h2>The demo is a demo.</h2>
         <p>
           The demo uses clearly labeled sample accounts and exposures. It performs no personal
           lookup. Local CSV imports in the demo still stay in your browser.
+        </p>
+        <h2>Questions or privacy requests.</h2>
+        <p>
+          {process.env.NEXT_PUBLIC_CONTACT_EMAIL ? (
+            <>
+              For data access, correction, or erasure questions, contact the operator at{" "}
+              <a href={`mailto:${process.env.NEXT_PUBLIC_CONTACT_EMAIL}`}>
+                {process.env.NEXT_PUBLIC_CONTACT_EMAIL}
+              </a>
+              .
+            </>
+          ) : (
+            <>
+              For data access, correction, or erasure questions, contact the operator of this Trace
+              deployment directly.
+            </>
+          )}
         </p>
         <Link href="/" className="button button-outline">
           <ArrowLeft size={16} />

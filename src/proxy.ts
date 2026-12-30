@@ -7,7 +7,11 @@ export async function proxy(request: NextRequest) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   let response = NextResponse.next({ request });
-  if (!url || !key || request.nextUrl.searchParams.get("demo") === "1") return response;
+  // Only the demo dashboard skips a refresh. A query string must not let an
+  // API path opt out of session handling.
+  const isDemo =
+    request.nextUrl.pathname === "/dashboard" && request.nextUrl.searchParams.get("demo") === "1";
+  if (!url || !key || isDemo) return response;
   const client = createServerClient(url, key, {
     cookies: {
       getAll() {
@@ -25,4 +29,4 @@ export async function proxy(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ["/dashboard", "/api/discovery"] };
+export const config = { matcher: ["/dashboard", "/api/discovery", "/api/reviews", "/api/account"] };

@@ -133,11 +133,11 @@ export function AuthDialog({ onClose }: { onClose: () => void }) {
     if (!supabase) return;
     setBusy(true);
     try {
-      const { error: verificationError } = await supabase.auth.verifyOtp({
-        phone: destination,
-        token: code,
-        type: "sms",
-      });
+      // Email codes verify with type "email"; phone codes with type "sms".
+      const { error: verificationError } =
+        method === "phone"
+          ? await supabase.auth.verifyOtp({ phone: destination, token: code, type: "sms" })
+          : await supabase.auth.verifyOtp({ email: destination, token: code, type: "email" });
       if (verificationError) throw verificationError;
       router.push("/dashboard");
       router.refresh();
@@ -184,8 +184,10 @@ export function AuthDialog({ onClose }: { onClose: () => void }) {
         {stage === "entry"
           ? "Verify your identity to start connecting the dots. Only you can trace you."
           : stage === "email-sent"
-            ? `A sign-in link has been requested for ${destination}. Open it in this browser to continue.`
-            : `Enter the verification code sent to ${destination}.`}
+            ? `A sign-in link has been requested for ${destination}. Open it in this browser to continue, or enter the code from the email instead.`
+            : method === "email"
+              ? `Enter the six-digit code sent to ${destination}. The email also contains a link you can click instead.`
+              : `Enter the verification code sent to ${destination}.`}
       </p>
       {stage === "entry" ? (
         <>
@@ -330,6 +332,18 @@ export function AuthDialog({ onClose }: { onClose: () => void }) {
           >
             {cooldown ? `Request again in ${cooldown}s` : "Send a new sign-in request"}
           </button>
+          {stage === "email-sent" && (
+            <button
+              className="text-button"
+              onClick={() => {
+                setStage("otp");
+                setError("");
+                setCode("");
+              }}
+            >
+              Enter a code instead
+            </button>
+          )}
           <button
             className="text-button"
             onClick={() => {

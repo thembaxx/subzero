@@ -11,6 +11,16 @@ test("landing, themes, verification entry, and country search work", async ({ pa
       body: JSON.stringify({ providers: { email: true, phone: true, google: false } }),
     }),
   );
+  // Keep the submit offline and deterministic whether or not the machine has
+  // live Supabase credentials: a configured deployment would otherwise send a
+  // real sign-in email, and no deployment would show a different message.
+  await page.route("**/auth/v1/otp**", (route) =>
+    route.fulfill({
+      status: 400,
+      contentType: "application/json",
+      body: JSON.stringify({ code: "validation_failed", msg: "probe" }),
+    }),
+  );
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("You’re online.Know where.");
   await page.getByRole("button", { name: "Toggle color theme" }).first().click();
@@ -31,10 +41,31 @@ test("landing, themes, verification entry, and country search work", async ({ pa
   await dialog.getByRole("button", { name: "Email address", exact: true }).click();
   await dialog.getByLabel("Your email address").fill("owner@example.com");
   await dialog.getByRole("button", { name: "Send me a magic link" }).click();
-  await expect(dialog.getByRole("alert")).toContainText("Sign-in is not configured");
+  await expect(dialog.getByRole("alert")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).not.toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("email code entry is reachable from the sign-in dialog", async ({ page }) => {
+  await page.route("**/api/auth/providers", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ providers: { email: true, phone: false, google: false } }),
+    }),
+  );
+  // Pretend the code was sent, without touching a real mailbox or network.
+  await page.route("**/auth/v1/otp**", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: "{}" }),
+  );
+  await page.goto("/");
+  await page.getByRole("button", { name: "Find my footprint" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "Sign in to Trace" });
+  await dialog.getByLabel("Your email address").fill("owner@example.com");
+  await dialog.getByRole("button", { name: "Send me a magic link" }).click();
+  await dialog.getByRole("button", { name: "Enter a code instead" }).click();
+  await expect(dialog.getByLabel("Verification code")).toBeVisible();
 });
 
 test("demo accounts can be filtered, reviewed, imported, and exported", async ({ page }) => {
@@ -44,8 +75,23 @@ test("demo accounts can be filtered, reviewed, imported, and exported", async ({
   await page.getByRole("textbox", { name: "Search accounts" }).fill("spotify");
   await expect(page.locator("tbody tr")).toHaveCount(1);
   await page.getByRole("button", { name: "Review Spotify", exact: true }).click();
-  await page.getByRole("button", { name: "Mark as reviewed", exact: true }).click();
+  const review = page.getByRole("form", { name: "Your account review" });
+  await review.getByLabel("Is this your account?").selectOption("confirmed");
+  await review.getByLabel("What will you do next?").selectOption("secure");
+  await review.getByLabel("Notes for yourself (optional)").fill("Enable two-factor authentication");
+  await review.getByRole("button", { name: "Save review on this device", exact: true }).click();
   await expect(page.locator("tbody")).toContainText("Reviewed");
+  await page.reload();
+  await page.getByRole("button", { name: "Your accounts", exact: true }).first().click();
+  await page.getByRole("textbox", { name: "Search accounts" }).fill("spotify");
+  await expect(page.locator("tbody")).toContainText("Reviewed");
+  await page.getByRole("button", { name: "Review Spotify", exact: true }).click();
+  await expect(review.getByLabel("Is this your account?")).toHaveValue("confirmed");
+  await expect(review.getByLabel("What will you do next?")).toHaveValue("secure");
+  await expect(review.getByLabel("Notes for yourself (optional)")).toHaveValue(
+    "Enable two-factor authentication",
+  );
+  await page.keyboard.press("Escape");
   await page.getByRole("textbox", { name: "Search accounts" }).fill("");
   await page.getByRole("button", { name: /Needs attention/ }).click();
   await expect(page.locator("tbody tr")).toHaveCount(2);
@@ -108,13 +154,14 @@ test("pages fit mobile, tablet, and desktop widths", async ({ page }) => {
 });
 
 test("both themes keep the landing and dashboard accessible", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
   for (const path of ["/", "/dashboard?demo=1"]) {
     await page.goto(path);
     for (const theme of ["light", "dark"]) {
-      await page.evaluate((value) => {
-        document.documentElement.setAttribute("data-theme", value);
-      }, theme);
+      if ((await page.locator("html").getAttribute("data-theme")) !== theme) {
+        await page.getByRole("button", { name: "Toggle color theme" }).first().click();
+      }
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       const result = await new AxeBuilder({ page })
         .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
         .analyze();

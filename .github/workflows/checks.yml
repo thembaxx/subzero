@@ -8,12 +8,18 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      # Placeholder Supabase config so the browser auth client is constructed and
+      # the sign-in flows can be exercised. Every auth request in the e2e suite
+      # is intercepted, so nothing leaves the runner and no real project is hit.
+      NEXT_PUBLIC_SUPABASE_URL: https://ci-placeholder.supabase.co
+      NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ci-placeholder-publishable-key
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm format:check

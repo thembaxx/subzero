@@ -1,9 +1,32 @@
 import { describeDomain, mergeAccounts, validDomain } from "./accounts";
-import type { Account, DiscoveryResult, SourceStatus } from "./types";
+import type { Account, BreachProvider, DiscoveryResult, SourceStatus } from "./types";
 
 type Fetcher = typeof fetch;
 
 class ProviderError extends Error {}
+
+/**
+ * A refused HIBP key (401/403) is a configuration fault, not a transient outage.
+ * Retrying it on every scan wastes a provider round trip and leaves a wasted
+ * 401 in the ledger. Remember the refusal per key for a short window: long
+ * enough that scans stop paying it, short enough that a corrected key starts
+ * working without a redeploy.
+ */
+const HIBP_REFUSAL_TTL_MS = 10 * 60 * 1000;
+let refusedHibpKey: { key: string; until: number } | null = null;
+
+export function hibpKeyRecentlyRefused(key: string, now = Date.now()): boolean {
+  return refusedHibpKey !== null && refusedHibpKey.key === key && refusedHibpKey.until > now;
+}
+
+function noteHibpRefusal(key: string, now = Date.now()): void {
+  refusedHibpKey = { key, until: now + HIBP_REFUSAL_TTL_MS };
+}
+
+/** Test seam: clears the module-level refusal so cases stay independent. */
+export function forgetHibpRefusal(): void {
+  refusedHibpKey = null;
+}
 
 async function providerGet(url: string, headers: Record<string, string>, fetcher: Fetcher) {
   return fetcher(url, { headers, cache: "no-store", signal: AbortSignal.timeout(10_000) });
@@ -86,6 +109,26 @@ export async function scanBreaches(
     fetcher,
   );
   if (response.status === 404) return [];
+  if (response.status === 400) {
+    throw new ProviderError(
+      "The breach provider rejected this email format. Check the address and try again.",
+    );
+  }
+  // 401 means the deployment's HIBP_API_KEY is wrong or expired. That is a
+  // config problem, not "temporarily unavailable", and the operator needs to
+  // see it rather than a vague retry-later message.
+  if (response.status === 401) {
+    noteHibpRefusal(apiKey);
+    throw new ProviderError(
+      "Breach lookups are not working: this deployment’s Have I Been Pwned key was refused.",
+    );
+  }
+  if (response.status === 403) {
+    noteHibpRefusal(apiKey);
+    throw new ProviderError(
+      "Breach lookups are not working: this deployment’s Have I Been Pwned plan does not include this request.",
+    );
+  }
   if (response.status === 429)
     throw new ProviderError("The breach provider is busy. Please try again later.");
   if (!response.ok) throw new ProviderError("Breach checks are temporarily unavailable.");
@@ -108,29 +151,136 @@ export async function scanBreaches(
     }));
 }
 
+export async function scanBreachesXon(email: string, fetcher: Fetcher = fetch): Promise<Account[]> {
+  const response = await providerGet(
+    `https://api.xposedornot.com/v1/check-email/${encodeURIComponent(email)}?details=true`,
+    { "user-agent": "Trace-Digital-Footprint" },
+    fetcher,
+  );
+  // The free tier sits behind Cloudflare: a burst answers 429 with an HTML
+  // challenge page, never JSON. Treat that as busy, never as "no breaches".
+  const contentType = response.headers.get("content-type") ?? "";
+  if (response.status === 429 || response.status === 403 || contentType.includes("text/html")) {
+    throw new ProviderError("The free breach provider is busy right now. Try again shortly.");
+  }
+  if (!response.ok) throw new ProviderError("Breach checks are temporarily unavailable.");
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new ProviderError("The free breach provider sent an unexpected response.");
+  }
+  const data = payload as {
+    status?: string;
+    Error?: string;
+    breach_details?: {
+      name?: string;
+      breach_date?: string;
+      exposed_data?: string[];
+      company?: { name?: string };
+    }[];
+  };
+  // A clean address is HTTP 200 with {"Error":"Not found"}, not a 404.
+  if (data.Error === "Not found") return [];
+  const details = data.breach_details;
+  if (!Array.isArray(details) || !details.length) return [];
+  const accounts: Account[] = [];
+  for (const breach of details) {
+    const domain = breach.company?.name?.toLowerCase();
+    const name = breach.name;
+    if (!name || !domain || !validDomain(domain)) continue;
+    accounts.push({
+      id: `breach-${name}`,
+      ...describeDomain(domain),
+      sources: ["breach"],
+      evidence:
+        "XposedOrNot reports this verified email in a known breach. This does not confirm an active account.",
+      exposure: {
+        title: name,
+        date: breach.breach_date || "",
+        dataClasses: Array.isArray(breach.exposed_data) ? breach.exposed_data : [],
+      },
+    });
+  }
+  return accounts;
+}
+
+/**
+ * Breach chain: Have I Been Pwned when its key works, then the free
+ * XposedOrNot API. A broken HIBP key falls through instead of reading as "no
+ * breaches", which is what left every scan looking empty when the key was
+ * refused.
+ */
+export async function scanBreachChain(
+  email: string,
+  hibpKey: string | undefined,
+  fetcher: Fetcher = fetch,
+  allowXon = true,
+): Promise<{ accounts: Account[]; provider: BreachProvider; failed: string[] }> {
+  const failed: string[] = [];
+  if (hibpKey && !hibpKeyRecentlyRefused(hibpKey)) {
+    try {
+      return { accounts: await scanBreaches(email, hibpKey, fetcher), provider: "hibp", failed };
+    } catch (error) {
+      failed.push(error instanceof ProviderError ? error.message : "Have I Been Pwned failed.");
+    }
+  }
+  if (allowXon) {
+    try {
+      return {
+        accounts: await scanBreachesXon(email, fetcher),
+        provider: "xposedornot",
+        failed,
+      };
+    } catch (error) {
+      failed.push(
+        error instanceof ProviderError ? error.message : "XposedOrNot could not be reached.",
+      );
+    }
+  }
+  throw new ProviderError(
+    failed.length
+      ? `Breach checks failed: ${failed.join(" ")}`
+      : "Breach checks are not configured for this deployment.",
+  );
+}
+
 export async function discoverFootprint({
   email,
   googleToken,
+  googleConnectionExpired = false,
   hibpKey,
   fetcher = fetch,
 }: {
   email?: string;
   googleToken?: string | null;
+  /** The inbox was connected once and its grant can no longer be used. */
+  googleConnectionExpired?: boolean;
   hibpKey?: string;
   fetcher?: Fetcher;
 }): Promise<DiscoveryResult> {
   const sources: SourceStatus[] = [];
   const accounts: Account[] = [];
+  let breachProvider: BreachProvider | null = null;
   await Promise.all([
     (async () => {
       if (!email || !googleToken) {
-        sources.push({
-          id: "mailbox",
-          name: "Connected inbox",
-          status: "not-connected",
-          message:
-            "Connect your verified Google inbox to discover possible accounts from up to 24 recent welcome or verification emails.",
-        });
+        sources.push(
+          googleConnectionExpired
+            ? {
+                id: "mailbox",
+                name: "Connected inbox",
+                status: "expired",
+                message: "Your inbox connection has ended. Reconnect Google to check it again.",
+              }
+            : {
+                id: "mailbox",
+                name: "Connected inbox",
+                status: "not-connected",
+                message:
+                  "Connect your verified Google inbox to discover possible accounts from up to 24 recent welcome or verification emails.",
+              },
+        );
         return;
       }
       try {
@@ -155,25 +305,28 @@ export async function discoverFootprint({
       }
     })(),
     (async () => {
-      if (!email || !hibpKey) {
+      if (!email) {
         sources.push({
           id: "breach",
           name: "Breach monitoring",
           status: "unavailable",
-          message: !email
-            ? "Breach discovery currently supports verified email addresses. Phone numbers are not searched."
-            : "Breach checks are not configured for this deployment.",
+          message:
+            "Breach discovery currently supports verified email addresses. Phone numbers are not searched.",
         });
         return;
       }
       try {
-        accounts.push(...(await scanBreaches(email, hibpKey, fetcher)));
+        const result = await scanBreachChain(email, hibpKey, fetcher);
+        breachProvider = result.provider;
+        accounts.push(...result.accounts);
         sources.push({
           id: "breach",
           name: "Breach monitoring",
           status: "complete",
           message:
-            "Checked your verified email against known breaches through Have I Been Pwned. No match does not guarantee no exposure.",
+            result.provider === "hibp"
+              ? "Checked your verified email against known breaches through Have I Been Pwned. No match does not guarantee no exposure."
+              : "Checked your verified email against known breaches through XposedOrNot (free source; Have I Been Pwned was unavailable). No match does not guarantee no exposure.",
         });
       } catch (error) {
         sources.push({
@@ -191,6 +344,7 @@ export async function discoverFootprint({
   return {
     accounts: mergeAccounts(accounts),
     sources: sources.sort((a, b) => a.id.localeCompare(b.id)),
+    breachProvider,
     scannedAt: new Date().toISOString(),
   };
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -27,6 +27,15 @@ import { Logo, TraceMark } from "./Logo";
 import { ThemeToggle } from "./ThemeToggle";
 import { AccountTable } from "./AccountTable";
 import { AccountDetail } from "./AccountDetail";
+import {
+  createReviewRecord,
+  demoScope,
+  readReviewHistory,
+  reviewStorageKey,
+  serializeReviewHistory,
+  upsertReview,
+  type ReviewRecord,
+} from "@/lib/review-history";
 import { DashboardSources } from "./DashboardSources";
 import { Dialog } from "./Dialog";
 import { AuthDialog } from "./AuthDialog";
@@ -93,7 +102,80 @@ export function Dashboard({
         ]
       : [],
   );
-  const [reviewed, setReviewed] = useState<Set<string>>(new Set());
+  const [reviews, setReviews] = useState<ReviewRecord[]>([]);
+  const [historyKey, setHistoryKey] = useState("");
+  const [historyError, setHistoryError] = useState("");
+  const [historyRaw, setHistoryRaw] = useState<string | null>(null);
+  // True when the server review store answered; false means this browser's
+  // localStorage is the store instead (the demo, or a deployment whose database
+  // table has not been created yet).
+  const [serverStore, setServerStore] = useState(false);
+  const reviewed = new Set(
+    accounts
+      .filter((account) => reviews.some((review) => review.domain === account.domain.toLowerCase()))
+      .map((account) => account.id),
+  );
+  useEffect(() => {
+    let active = true;
+    setHistoryKey("");
+    setReviews([]);
+    setHistoryError("");
+    setHistoryRaw(null);
+    setServerStore(false);
+
+    // The demo's sample identity is one fixed string, so scope demo history to
+    // this browser instead: two visitors on one machine must not share reviews.
+    const scope = demo ? demoScope() : identity;
+
+    const loadLocal = () =>
+      reviewStorageKey(scope, demo)
+        .then((key) => {
+          if (!active) return;
+          let raw: string | null = null;
+          try {
+            raw = localStorage.getItem(key);
+            setReviews(readReviewHistory(raw));
+            setHistoryKey(key);
+          } catch {
+            setHistoryRaw(raw);
+            setHistoryError(
+              "Saved reviews could not be loaded. The original is preserved. Export it before clearing this device’s history.",
+            );
+            setHistoryKey(key);
+          }
+        })
+        .catch(() => {
+          if (active)
+            setHistoryError(
+              "Review storage is unavailable. Export your report to retain your records.",
+            );
+        });
+
+    if (!demo) {
+      void fetch("/api/reviews", { cache: "no-store", credentials: "same-origin" })
+        .then(async (response) => {
+          if (!active) return;
+          if (!response.ok) {
+            void loadLocal();
+            return;
+          }
+          const data = (await response.json()) as { reviews?: ReviewRecord[] };
+          if (!active) return;
+          setReviews(data.reviews ?? []);
+          setServerStore(true);
+        })
+        .catch(() => {
+          if (active) void loadLocal();
+        });
+      return () => {
+        active = false;
+      };
+    }
+    void loadLocal();
+    return () => {
+      active = false;
+    };
+  }, [identity, demo]);
   const [selected, setSelected] = useState<Account | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -127,19 +209,36 @@ export function Dashboard({
         const result = (await response.json()) as DiscoveryResult & { error?: string };
         if (!response.ok)
           throw new Error(result.error ?? "The scan could not be completed. Please try again.");
-        setAccounts((previous) =>
-          mergeAccounts([
-            ...result.accounts,
-            ...previous.filter((account) => account.sources.includes("import")),
-          ]),
-        );
+        // Keep what an earlier scan already found: a rescan that returns fewer
+        // results (an expired inbox, a rate-limited breach provider) must not
+        // silently delete accounts the user was looking at.
+        setAccounts((previous) => mergeAccounts([...result.accounts, ...previous]));
         setSources(result.sources);
         const complete = result.sources.filter((source) => source.status === "complete").length;
-        setNotice(
-          complete
-            ? `Checked ${complete} connected ${complete === 1 ? "source" : "sources"}. Review each source for coverage and any limits.`
-            : "No sources could be checked. Open Connections to see what’s needed.",
-        );
+        const failed = result.sources.filter((source) => source.status === "error");
+        const incomplete = result.sources.filter(
+          (source) => source.status === "error" || source.status === "expired",
+        ).length;
+        // When a source failed, say so with its own words rather than "no sources
+        // could be checked": an empty table from a failed lookup reads as "nothing
+        // found", which is the wrong conclusion to invite.
+        if (failed.length) {
+          setError(
+            `${failed[0].name}: ${failed[0].message}${
+              complete ? ` Checked ${complete} other ${complete === 1 ? "source" : "sources"}.` : ""
+            }`,
+          );
+        } else {
+          setNotice(
+            complete
+              ? `Checked ${complete} connected ${complete === 1 ? "source" : "sources"}.${
+                  incomplete
+                    ? ` ${incomplete} ${incomplete === 1 ? "source" : "sources"} could not be checked; earlier results are kept.`
+                    : " Review each source for coverage and any limits."
+                }`
+              : "No sources could be checked. Open Connections to see what’s needed.",
+          );
+        }
       }
     } catch (scanError) {
       setError(
@@ -209,6 +308,8 @@ export function Dashboard({
       exportedAt: new Date().toISOString(),
       accounts: accounts.map((account) => ({ ...account, reviewed: reviewed.has(account.id) })),
       sources,
+      reviews,
+      unreadableReviewHistory: historyRaw,
     };
     const url = URL.createObjectURL(
       new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }),
@@ -228,11 +329,82 @@ export function Dashboard({
         setError("Sign-out couldn’t be completed. Please try again.");
         return;
       }
+      // Expire the httpOnly Google refresh cookie server-side; document.cookie
+      // cannot clear httpOnly cookies.
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(
+        () => undefined,
+      );
     }
     setAccounts([]);
-    setReviewed(new Set());
+    setReviews([]);
     router.push("/");
     router.refresh();
+  }
+
+  async function downloadAccountData() {
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/account", { credentials: "same-origin" });
+      const data: unknown = await response.json();
+      if (!response.ok) {
+        const errorBody = data as { error?: string };
+        throw new Error(errorBody.error ?? "Your data could not be exported.");
+      }
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "trace-account-export.json";
+      link.click();
+      URL.revokeObjectURL(url);
+      setNotice("A copy of your account data was downloaded to this device.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Your data could not be exported.");
+    }
+  }
+
+  async function deleteAccount() {
+    setError("");
+    setNotice("");
+    if (
+      !confirm(
+        "Delete your Trace account and all your saved reviews? This cannot be undone. Export your data first if you want a copy.",
+      )
+    )
+      return;
+    if (
+      !confirm(
+        "This is permanent: your account, your saved reviews and your connections are removed. Delete anyway?",
+      )
+    )
+      return;
+    try {
+      const response = await fetch("/api/account", {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: "delete" }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(data.error ?? "Your account could not be deleted.");
+      // The server cascades the database rows; the browser copy written by the
+      // local fallback is ours to remove. Erasure means erasure.
+      try {
+        const localKey = await reviewStorageKey(identity, false).catch(() => null);
+        if (localKey) localStorage.removeItem(localKey);
+      } catch {
+        // Storage blocked or unavailable: nothing was written there to clear.
+      }
+      setNotice("Your account was deleted.");
+      setAccounts([]);
+      setReviews([]);
+      router.push("/");
+      router.refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Your account could not be deleted.");
+    }
   }
 
   function navItems() {
@@ -274,6 +446,16 @@ export function Dashboard({
           <LogOut size={17} />
           {demo ? "Leave the demo" : "Sign out"}
         </button>
+        {!demo && (
+          <div className="sidebar-account">
+            <button className="text-button" onClick={() => void downloadAccountData()}>
+              Export my data
+            </button>
+            <button className="text-button danger-text" onClick={() => void deleteAccount()}>
+              Delete my account
+            </button>
+          </div>
+        )}
         <div className="sidebar-bottom">
           <span className="small-dot" />
           Only you can trace you.
@@ -365,6 +547,67 @@ export function Dashboard({
               </button>
             </div>
           </div>
+          {historyError && (
+            <p role="alert" className="app-notice notice-error">
+              {historyError}
+            </p>
+          )}
+          {historyKey && !serverStore && (
+            <p className="app-notice">
+              Reviews are saved only on this browser for this {demo ? "demo" : "account"}. Export
+              the footprint report to keep a copy.{" "}
+              <button
+                className="button button-outline"
+                onClick={() => {
+                  if (
+                    !confirm(
+                      "Clear review history for this account on this browser? Export your report first to keep a copy.",
+                    )
+                  )
+                    return;
+                  try {
+                    localStorage.removeItem(historyKey);
+                    setReviews([]);
+                    setHistoryRaw(null);
+                    setHistoryError("");
+                    setNotice("This account’s review history was cleared from this browser.");
+                  } catch {
+                    setHistoryError(
+                      "Review history could not be cleared. Try your browser’s site-data settings.",
+                    );
+                  }
+                }}
+              >
+                Clear device reviews
+              </button>
+            </p>
+          )}
+          {serverStore && (
+            <p className="app-notice">
+              Reviews are saved to your account and follow you to another device.{" "}
+              <button
+                className="button button-outline"
+                onClick={() => {
+                  if (!confirm("Clear all your saved reviews for this account?")) return;
+                  void fetch("/api/reviews", { method: "DELETE", credentials: "same-origin" })
+                    .then(async (response) => {
+                      const data = (await response.json().catch(() => ({}))) as { error?: string };
+                      if (!response.ok)
+                        throw new Error(data.error ?? "Reviews could not be cleared.");
+                      setReviews([]);
+                      setNotice("Your saved reviews were cleared.");
+                    })
+                    .catch((cause) =>
+                      setError(
+                        cause instanceof Error ? cause.message : "Reviews could not be cleared.",
+                      ),
+                    );
+                }}
+              >
+                Clear saved reviews
+              </button>
+            </p>
+          )}
           {(notice || error) && (
             <div
               className={`app-notice ${error ? "notice-error" : ""}`}
@@ -523,7 +766,9 @@ export function Dashboard({
             <div className="dashboard-bottom-note">
               <span>
                 <ShieldCheck size={15} />
-                Your results stay in this visit. Nothing is cached for offline access.
+                {serverStore
+                  ? "Scan results stay in this visit. Saved reviews are stored with your account and follow you to another device."
+                  : "Scan results stay in this visit. Saved reviews remain on this browser until you clear them."}
               </span>
               <button className="text-button" onClick={() => fileInput.current?.click()}>
                 <Plus size={14} />
@@ -551,11 +796,51 @@ export function Dashboard({
       {selected && (
         <AccountDetail
           account={selected}
-          reviewed={reviewed.has(selected.id)}
-          onReview={() => {
-            setReviewed((previous) => new Set(previous).add(selected.id));
-            setNotice(`${selected.name} marked as reviewed for this visit.`);
-            setSelected(null);
+          key={selected.domain}
+          serverStore={serverStore}
+          review={reviews.find((review) => review.domain === selected.domain.toLowerCase())}
+          onSaveReview={(input) => {
+            const local = () => {
+              if (!historyKey || historyError)
+                throw new Error(
+                  "Review storage is unavailable. Export the report and resolve the storage warning before saving.",
+                );
+              const next = upsertReview(
+                readReviewHistory(localStorage.getItem(historyKey)),
+                createReviewRecord(input),
+              );
+              localStorage.setItem(historyKey, serializeReviewHistory(next));
+              setReviews(next);
+              setNotice(`${selected.name} review and next step saved on this browser.`);
+              setSelected(null);
+            };
+            if (!serverStore) {
+              local();
+              return;
+            }
+            // Server store: the review follows the account to another device.
+            void fetch("/api/reviews", {
+              method: "PUT",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(input),
+            })
+              .then(async (response) => {
+                const data = (await response.json().catch(() => ({}))) as {
+                  reviews?: ReviewRecord[];
+                  error?: string;
+                };
+                if (!response.ok) throw new Error(data.error ?? "That review could not be saved.");
+                setReviews(data.reviews ?? []);
+                setNotice(`${selected.name} review and next step saved to your account.`);
+                setSelected(null);
+              })
+              .catch((cause) => {
+                setError(
+                  cause instanceof Error ? cause.message : "That review could not be saved.",
+                );
+                setSelected(null);
+              });
           }}
           onClose={() => setSelected(null)}
         />

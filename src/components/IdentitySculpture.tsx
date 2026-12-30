@@ -7,8 +7,21 @@ import { TraceMark } from "./Logo";
 
 export default function IdentitySculpture() {
   const host = useRef<HTMLDivElement>(null);
+  const materialRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const [ready, setReady] = useState(false);
   const { resolvedTheme } = useTheme();
+  // Read at mount for the first colour; later changes go through the effect below.
+  const initialTheme = useRef(resolvedTheme);
+  initialTheme.current = resolvedTheme;
+
+  // A theme change only recolours the sculpture: the ~45k vertices must not be
+  // torn down and rebuilt for it.
+  useEffect(() => {
+    if (materialRef.current) {
+      materialRef.current.color.setHex(resolvedTheme === "dark" ? 0xbedc88 : 0x9eb675);
+    }
+  }, [resolvedTheme]);
+
   useEffect(() => {
     const element = host.current;
     if (!element) return;
@@ -39,10 +52,11 @@ export default function IdentitySculpture() {
     const sculpture = new THREE.Group();
     scene.add(sculpture);
     const material = new THREE.MeshStandardMaterial({
-      color: resolvedTheme === "dark" ? 0xbedc88 : 0x9eb675,
+      color: initialTheme.current === "dark" ? 0xbedc88 : 0x9eb675,
       roughness: 0.42,
       metalness: 0.15,
     });
+    materialRef.current = material;
     const geometries: THREE.BufferGeometry[] = [];
     for (let ring = 0; ring < 35; ring++) {
       const radius = 0.12 + ring * 0.039;
@@ -123,10 +137,13 @@ export default function IdentitySculpture() {
       reduced.removeEventListener("change", start);
       geometries.forEach((geometry) => geometry.dispose());
       material.dispose();
+      if (materialRef.current === material) materialRef.current = null;
       renderer.dispose();
       renderer.domElement.remove();
     };
-  }, [resolvedTheme]);
+    // Deliberately empty: the sculpture is built once per mount. RECOLOURING on
+    // theme change happens in the effect above.
+  }, []);
   return (
     <div
       className={`identity-sculpture${ready ? " sculpture-ready" : ""}`}

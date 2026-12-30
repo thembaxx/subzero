@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="supported-color-schemes" content="light dark" />
+    <title>Your sign-in code</title>
+    <style>
+      @media (prefers-color-scheme: dark) {
+        body,
+        .page {
+          background: #171c18 !important;
+        }
+        .card {
+          background: #222a23 !important;
+          border-color: #343f32 !important;
+        }
+        .ink {
+          color: #eff2e9 !important;
+        }
+        .muted {
+          color: #aab3a5 !important;
+        }
+        .rule {
+          background: #343f32 !important;
+        }
+        .code {
+          background: #2b3827 !important;
+          color: #d3eea1 !important;
+        }
+        .btn {
+          background: #cee89a !important;
+          color: #29381c !important;
+        }
+      }
+    </style>
+  </head>
+  <body class="page" style="margin: 0; padding: 0; background: #f7f8f4">
+    <span style="display: none; font-size: 1px; color: #f7f8f4; max-height: 0; overflow: hidden"
+      >Your Trace sign-in code, and a one-tap link if you prefer.</span
+    >
+    <table
+      role="presentation"
+      class="page"
+      width="100%"
+      cellpadding="0"
+      cellspacing="0"
+      border="0"
+      style="background: #f7f8f4"
+    >
+      <tr>
+        <td align="center" style="padding: 32px 16px 40px">
+          <table
+            role="presentation"
+            width="100%"
+            cellpadding="0"
+            cellspacing="0"
+            border="0"
+            style="max-width: 560px"
+          >
+            <!-- header -->
+            <tr>
+              <td style="padding: 0 8px 22px">
+                <a href="{{ .SiteURL }}" style="text-decoration: none">
+                  <img
+                    src="https://subzero.themba.dev/icon-512.png"
+                    width="40"
+                    height="40"
+                    alt="Trace"
+                    style="
+                      display: inline-block;
+                      vertical-align: middle;
+                      border-radius: 11px;
+                      border: 0;
+                    "
+                  />
+                  <span
+                    class="ink"
+                    style="
+                      vertical-align: middle;
+                      margin-left: 10px;
+                      font-family:
+                        Satoshi, &quot;Helvetica Neue&quot;, Helvetica, Arial, sans-serif;
+                      font-size: 23px;
+                      font-weight: 700;
+                      letter-spacing: -0.03em;
+                      color: #242c25;
+                    "
+                    >trace<span style="color: #8aa759">.</span></span
+                  >
+                </a>
+              </td>
+            </tr>
+
+            <!-- card -->
+            <tr>
+              <td
+                class="card"
+                style="
+                  background: #ffffff;
+                  border: 1px solid #dfe4d9;
+                  border-radius: 18px;
+                  padding: 36px 32px 30px;
+                "
+              >
+                <p
+                  class="muted"
+                  style="
+                    margin: 0 0 10px;
+                    font-family: Satoshi, Helvetica, Arial, sans-serif;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 0.12em;
+                    text-transform: uppercase;
+                    color: #626b5e;
+                  "
+                >
+                  Your digital footprint
+                </p>
+                <h1
+                  class="ink"
+                  style="
+                    margin: 0 0 14px;
+                    font-family: Satoshi, &quot;Helvetica Neue&quot;, Helvetica, Arial, sans-serif;
+                    font-size: 28px;
+                    line-height: 1.2;
+                    font-weight: 700;
+                    letter-spacing: -0.03em;
+                    color: #242c25;
+                  "
+                >
+                  Your sign-in code.
+                </h1>
+                <p
+                  class="muted"
+                  style="
+                    margin: 0 0 22px;
+                    font-family: Satoshi, Helvetica, Arial, sans-serif;
+                    font-size: 15px;
+                    line-height: 1.6;
+                    color: #626b5e;
+                  "
+                >
+                  Enter this code in Trace to finish signing in. It works once and expires shortly.
+                </p>
+
+                <table
+                  role="presentation"
+                  width="100%"
+                  cellpadding="0"
+                  cellspacing="0"
+                  border="0"
+                  style="margin: 0 0 22px"
+                >
+                  <tr>
+                    <td
+                      align="center"
+                      class="code"
+                      style="
+                        background: #f2f7e8;
+                        border-radius: 14px;
+                        padding: 18px 12px;
+                        font-family:
+                          Satoshi, &quot;SFMono-Regular&quot;, Menlo, Consolas, monospace;
+                        font-size: 30px;
+                        font-weight: 700;
+                        letter-spacing: 0.28em;
+                        color: #29381c;
+                      "
+                    >
+                      {{ .Token }}
+                    </td>
+                  </tr>
+                </table>
+
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td class="btn" style="border-radius: 12px; background: #d3eea1">
+                      <a
+                        href="{{ .ConfirmationURL }}"
+                        class="btn"
+                        style="
+                          display: inline-block;
+                          padding: 13px 22px;
+                          font-family: Satoshi, Helvetica, Arial, sans-serif;
+                          font-size: 15px;
+                          font-weight: 700;
+                          color: #29381c;
+                          text-decoration: none;
+                          border-radius: 12px;
+                        "
+                        >Sign in without typing it</a
+                      >
+                    </td>
+                  </tr>
+                </table>
+
+                <p
+                  class="muted"
+                  style="
+                    margin: 20px 0 0;
+                    font-family: Satoshi, Helvetica, Arial, sans-serif;
+                    font-size: 13px;
+                    line-height: 1.6;
+                    color: #626b5e;
+                  "
+                >
+                  The link and the code both work. If you didn't ask to sign in, you can ignore this
+                  email.
+                </p>
+              </td>
+            </tr>
+
+            <!-- footer -->
+            <tr>
+              <td style="padding: 20px 10px 0">
+                <div class="rule" style="height: 1px; background: #dfe4d9; margin: 0 0 16px"></div>
+                <p
+                  class="muted"
+                  style="
+                    margin: 0;
+                    font-family: Satoshi, Helvetica, Arial, sans-serif;
+                    font-size: 12px;
+                    line-height: 1.6;
+                    color: #626b5e;
+                  "
+                >
+                  Trace &middot; Only you can trace you.<br />
+                  <a
+                    href="{{ .SiteURL }}/privacy"
+                    class="muted"
+                    style="color: #626b5e; text-decoration: underline"
+                    >How Trace handles your data</a
+                  >
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

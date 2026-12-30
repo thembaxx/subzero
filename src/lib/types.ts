@@ -15,12 +15,16 @@ export type Account = {
 export type SourceStatus = {
   id: "mailbox" | "breach";
   name: string;
-  status: "complete" | "not-connected" | "unavailable" | "error";
+  status: "complete" | "not-connected" | "expired" | "unavailable" | "error";
   message: string;
 };
+
+export type BreachProvider = "hibp" | "xposedornot";
 
 export type DiscoveryResult = {
   accounts: Account[];
   sources: SourceStatus[];
+  /** Which breach source actually answered for this scan, if any. */
+  breachProvider?: BreachProvider | null;
   scannedAt: string;
 };
