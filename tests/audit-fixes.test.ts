@@ -54,6 +54,36 @@ void test("discovery reports which breach provider answered, so the UI can name 
   assert.equal(viaFallback.accounts[0]?.domain, "example.com");
 });
 
+void test("the breach source message does not claim HIBP failed when no key is configured", async () => {
+  forgetHibpRefusal();
+  const fetcher: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes("/v1/breaches")) return json({ exposedBreaches: [] });
+    return json({ status: "success", breach_details: [] });
+  };
+  // No key at all: HIBP was never tried, so the message must not say it was
+  // unavailable.
+  const noKey = await discoverFootprint({ email: "owner@example.com", fetcher });
+  const noKeyMessage = noKey.sources.find((s) => s.id === "breach")?.message ?? "";
+  assert.match(noKeyMessage, /XposedOrNot/);
+  assert.doesNotMatch(noKeyMessage, /unavailable/i);
+
+  // A configured key that was refused is a different sentence.
+  forgetHibpRefusal();
+  const refusedKey = await discoverFootprint({
+    email: "owner@example.com",
+    hibpKey: "refused-key",
+    fetcher: async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("haveibeenpwned.com")) return new Response("no", { status: 401 });
+      if (url.includes("/v1/breaches")) return json({ exposedBreaches: [] });
+      return json({ status: "success", breach_details: [] });
+    },
+  });
+  assert.match(refusedKey.sources.find((s) => s.id === "breach")?.message ?? "", /unavailable/i);
+  forgetHibpRefusal();
+});
+
 void test("a phone-only identity reports no breach provider at all", async () => {
   // No email: the breach source is unavailable, so nothing names a provider.
   const result = await discoverFootprint({

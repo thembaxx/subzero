@@ -352,7 +352,11 @@ export async function discoverFootprint({
           message:
             result.provider === "hibp"
               ? "Checked your verified email against known breaches through Have I Been Pwned. No match does not guarantee no exposure."
-              : "Checked your verified email against known breaches through XposedOrNot (free source; Have I Been Pwned was unavailable). No match does not guarantee no exposure.",
+              : hibpKey
+                ? // The key was configured and refused, or HIBP could not be reached.
+                  "Checked your verified email against known breaches through XposedOrNot (free source; Have I Been Pwned was unavailable). No match does not guarantee no exposure."
+                : // No key is configured: HIBP was never tried, so do not imply it failed.
+                  "Checked your verified email against known breaches through XposedOrNot (free source). No match does not guarantee no exposure.",
         });
       } catch (error) {
         sources.push({
