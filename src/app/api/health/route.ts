@@ -296,6 +296,9 @@ export async function GET(request: Request) {
     {
       ok,
       checkedAt: new Date().toISOString(),
+      // Check ids stay public on purpose: the runbook and the readiness
+      // monitor both curl this unauthenticated and read which id failed. Only
+      // the human-readable detail is gated behind x-health-token.
       checks: detailed
         ? checks
         : checks.map(({ id, ok: passed, informational }) => ({

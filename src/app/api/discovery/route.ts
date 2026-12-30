@@ -1,8 +1,9 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { discoverFootprint } from "@/lib/discovery";
 import { getServerClient } from "@/lib/supabase/server";
 import { SharedFixedWindowLimiter } from "@/lib/rate-limit";
 import { logEvent } from "@/lib/log";
+import { requestOrigin } from "@/lib/request-origin";
 import {
   GOOGLE_REFRESH_COOKIE,
   googleOAuthClient,
@@ -22,13 +23,6 @@ const scanLimiter = new SharedFixedWindowLimiter("discovery", {
   limit: 6,
   windowMs: 60 * 60 * 1000,
 });
-
-function requestOrigin(request: Request): string {
-  const protocol =
-    request.headers.get("x-forwarded-proto") ?? new URL(request.url).protocol.replace(":", "");
-  const host = request.headers.get("host") ?? new URL(request.url).host;
-  return `${protocol}://${host}`;
-}
 
 export async function POST(request: Request) {
   // Browsers send Origin on every same-origin POST, so a missing or foreign

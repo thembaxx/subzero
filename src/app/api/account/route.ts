@@ -1,9 +1,10 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { getAdminClient, getServerClient } from "@/lib/supabase/server";
 import { exportUserData } from "@/lib/review-store";
 import { logError, logEvent } from "@/lib/log";
 import { SharedFixedWindowLimiter } from "@/lib/rate-limit";
 import { clearRefreshCookieOptions, GOOGLE_REFRESH_COOKIE } from "@/lib/provider-token";
+import { isSameOrigin, requestOrigin } from "@/lib/request-origin";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -32,15 +33,6 @@ function limited(remaining: number, retryAfterSeconds: number): NextResponse {
       },
     },
   );
-}
-
-function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
-  const protocol =
-    request.headers.get("x-forwarded-proto") ?? new URL(request.url).protocol.replace(":", "");
-  const host = request.headers.get("host") ?? new URL(request.url).host;
-  return origin === `${protocol}://${host}`;
 }
 
 /** Subject-access export: everything Trace holds about the signed-in identity. */
@@ -97,7 +89,7 @@ export async function GET() {
 
 /** Right to erasure: delete the auth user, which cascades to their review history. */
 export async function DELETE(request: Request) {
-  if (!sameOrigin(request)) {
+  if (!isSameOrigin(request)) {
     return NextResponse.json(
       { error: "This request must come from Trace." },
       { status: 403, headers: noStore },
@@ -122,6 +114,18 @@ export async function DELETE(request: Request) {
   }
   const budget = await deleteLimiter.consume(user.id);
   if (!budget.allowed) return limited(budget.remaining, budget.retryAfterSeconds);
+  // The two client-side confirms are UX, not a control: a stale tab or an
+  // injected fetch would skip them. Require an explicit confirmation token.
+  const confirmation = await request
+    .json()
+    .then((body: unknown) => (body as { confirm?: unknown } | null)?.confirm)
+    .catch(() => undefined);
+  if (confirmation !== "delete") {
+    return NextResponse.json(
+      { error: 'Confirm account deletion by sending {"confirm":"delete"}.' },
+      { status: 400, headers: noStore },
+    );
+  }
   const admin = getAdminClient();
   if (!admin) {
     return NextResponse.json(
@@ -143,8 +147,7 @@ export async function DELETE(request: Request) {
   }
   logEvent({ event: "account.deleted", subject: user.id, outcome: "ok" });
   const response = NextResponse.json({ deleted: true }, { headers: noStore });
-  const protocol =
-    request.headers.get("x-forwarded-proto") ?? new URL(request.url).protocol.replace(":", "");
-  response.cookies.set(GOOGLE_REFRESH_COOKIE, "", clearRefreshCookieOptions(protocol === "https"));
+  const secure = requestOrigin(request).startsWith("https://");
+  response.cookies.set(GOOGLE_REFRESH_COOKIE, "", clearRefreshCookieOptions(secure));
   return response;
 }

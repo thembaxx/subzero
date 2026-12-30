@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { getServerClient } from "@/lib/supabase/server";
 import {
   clearReviews,
@@ -9,6 +9,8 @@ import {
 } from "@/lib/review-store";
 import { logError } from "@/lib/log";
 import { SharedFixedWindowLimiter } from "@/lib/rate-limit";
+import { isSameOrigin } from "@/lib/request-origin";
+import { REVIEW_DECISIONS, REVIEW_NEXT_STEPS, type ReviewInput } from "@/lib/review-history";
 
 /** Messages the shared validator throws are fixed strings; anything else is internal. */
 const VALIDATION_MESSAGES = [
@@ -24,19 +26,9 @@ const VALIDATION_MESSAGES = [
 function isValidationMessage(message: string): boolean {
   return VALIDATION_MESSAGES.includes(message);
 }
-import { REVIEW_DECISIONS, REVIEW_NEXT_STEPS, type ReviewInput } from "@/lib/review-history";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
-
-function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
-  const protocol =
-    request.headers.get("x-forwarded-proto") ?? new URL(request.url).protocol.replace(":", "");
-  const host = request.headers.get("host") ?? new URL(request.url).host;
-  return origin === `${protocol}://${host}`;
-}
 
 const noStore = { "Cache-Control": "no-store, private" };
 
@@ -119,7 +111,7 @@ export async function GET() {
 }
 
 export async function PUT(request: Request) {
-  if (!sameOrigin(request)) {
+  if (!isSameOrigin(request)) {
     return NextResponse.json(
       { error: "This request must come from Trace." },
       { status: 403, headers: noStore },
@@ -187,7 +179,7 @@ export async function PUT(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  if (!sameOrigin(request)) {
+  if (!isSameOrigin(request)) {
     return NextResponse.json(
       { error: "This request must come from Trace." },
       { status: 403, headers: noStore },
