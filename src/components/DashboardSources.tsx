@@ -88,7 +88,7 @@ export function DashboardSources({
           <h3>Known breach records</h3>
           <p>
             {breach?.message ??
-              "Check your verified email against known data breaches through Have I Been Pwned."}
+              "Check your verified email against known data breaches through Have I Been Pwned, with a free fallback source when that is unavailable."}
           </p>
           <div className="source-permission">
             <ShieldCheck size={14} />

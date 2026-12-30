@@ -18,6 +18,40 @@ const brands: Record<string, { name: string; category: Category; color: string; 
     "github.com": { name: "GitHub", category: "Productivity", color: "#353b36", letter: "gh" },
   };
 
+/**
+ * Country-code second-level domains where the label before the suffix is the
+ * real name (example.co.uk -> "Example", not "Co"). Not exhaustive; covers the
+ * common public suffixes.
+ */
+const COUNTRY_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "co.jp",
+  "ne.jp",
+  "or.jp",
+  "ac.jp",
+  "com.au",
+  "net.au",
+  "org.au",
+  "co.nz",
+  "co.za",
+  "com.br",
+  "com.cn",
+  "com.mx",
+  "co.in",
+  "com.sg",
+  "co.kr",
+  "com.tr",
+  "com.ar",
+  "com.pl",
+  "co.id",
+  "com.my",
+  "com.ph",
+  "com.vn",
+]);
+
 export function validDomain(value: string): boolean {
   return (
     value.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i.test(value)
@@ -30,8 +64,19 @@ export function describeDomain(domain: string) {
     (brand) => normalized === brand || normalized.endsWith(`.${brand}`),
   );
   if (known) return { domain: known, ...brands[known] };
-  const clean = normalized.replace(/^(?:(?:mail|email|accounts|notifications|news)\.)+/, "");
-  const word = clean.split(".")[0];
+  // Strip service subdomains first, then pick the label: a country-code
+  // second-level domain (example.co.uk) takes its name from the label before
+  // the suffix, not from the suffix itself. If stripping leaves only the
+  // suffix (news.co.uk -> co.uk), the pre-strip label is the name.
+  const stripped = normalized.replace(/^(?:(?:mail|email|accounts|notifications|news)\.)+/, "");
+  const label = (value: string) => {
+    const parts = value.split(".");
+    const suffix = parts.slice(-2).join(".");
+    return parts.length > 2 && COUNTRY_SUFFIXES.has(suffix) ? parts[parts.length - 3] : parts[0];
+  };
+  const clean = stripped || normalized;
+  const isBareSuffix = COUNTRY_SUFFIXES.has(clean);
+  const word = isBareSuffix ? (normalized.split(".")[0] ?? clean) : label(clean);
   return {
     domain: clean,
     name: word.charAt(0).toUpperCase() + word.slice(1),

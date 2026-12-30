@@ -2,12 +2,37 @@ import { NextResponse } from "next/server";
 import { getAdminClient, getServerClient } from "@/lib/supabase/server";
 import { exportUserData } from "@/lib/review-store";
 import { logError, logEvent } from "@/lib/log";
+import { SharedFixedWindowLimiter } from "@/lib/rate-limit";
 import { clearRefreshCookieOptions, GOOGLE_REFRESH_COOKIE } from "@/lib/provider-token";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
 const noStore = { "Cache-Control": "no-store, private" };
+
+/** Each export reads up to 200 review rows; each delete destroys an account. */
+const exportLimiter = new SharedFixedWindowLimiter("account-export", {
+  limit: 30,
+  windowMs: 60 * 60 * 1000,
+});
+const deleteLimiter = new SharedFixedWindowLimiter("account-delete", {
+  limit: 5,
+  windowMs: 60 * 60 * 1000,
+});
+
+function limited(remaining: number, retryAfterSeconds: number): NextResponse {
+  return NextResponse.json(
+    { error: "Too many requests. Please try again shortly." },
+    {
+      status: 429,
+      headers: {
+        ...noStore,
+        "Retry-After": String(retryAfterSeconds),
+        "X-RateLimit-Remaining": String(Math.max(0, remaining)),
+      },
+    },
+  );
+}
 
 function sameOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
@@ -37,6 +62,8 @@ export async function GET() {
       { status: 401, headers: noStore },
     );
   }
+  const budget = await exportLimiter.consume(user.id);
+  if (!budget.allowed) return limited(budget.remaining, budget.retryAfterSeconds);
   try {
     const exported = await exportUserData(client, user.id);
     const body = {
@@ -93,6 +120,8 @@ export async function DELETE(request: Request) {
       { status: 401, headers: noStore },
     );
   }
+  const budget = await deleteLimiter.consume(user.id);
+  if (!budget.allowed) return limited(budget.remaining, budget.retryAfterSeconds);
   const admin = getAdminClient();
   if (!admin) {
     return NextResponse.json(

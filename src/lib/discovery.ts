@@ -1,5 +1,5 @@
 import { describeDomain, mergeAccounts, validDomain } from "./accounts";
-import type { Account, DiscoveryResult, SourceStatus } from "./types";
+import type { Account, BreachProvider, DiscoveryResult, SourceStatus } from "./types";
 
 type Fetcher = typeof fetch;
 
@@ -211,8 +211,6 @@ export async function scanBreachesXon(email: string, fetcher: Fetcher = fetch): 
  * breaches", which is what left every scan looking empty when the key was
  * refused.
  */
-export type BreachProvider = "hibp" | "xposedornot";
-
 export async function scanBreachChain(
   email: string,
   hibpKey: string | undefined,
@@ -263,6 +261,7 @@ export async function discoverFootprint({
 }): Promise<DiscoveryResult> {
   const sources: SourceStatus[] = [];
   const accounts: Account[] = [];
+  let breachProvider: BreachProvider | null = null;
   await Promise.all([
     (async () => {
       if (!email || !googleToken) {
@@ -318,6 +317,7 @@ export async function discoverFootprint({
       }
       try {
         const result = await scanBreachChain(email, hibpKey, fetcher);
+        breachProvider = result.provider;
         accounts.push(...result.accounts);
         sources.push({
           id: "breach",
@@ -344,6 +344,7 @@ export async function discoverFootprint({
   return {
     accounts: mergeAccounts(accounts),
     sources: sources.sort((a, b) => a.id.localeCompare(b.id)),
+    breachProvider,
     scannedAt: new Date().toISOString(),
   };
 }

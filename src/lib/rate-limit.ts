@@ -1,11 +1,12 @@
 /**
- * Fixed-window limiter for the metered endpoints.
+ * Fixed-window limiters for the metered endpoints.
  *
- * Per process only: on a serverless deployment each instance keeps its own
- * counters, so the effective limit is instances x limit. That is deliberate
- * for the single-operator cost guardrail it protects here (an authenticated
- * user looping the HIBP-backed scan). Move the counters to a shared store
- * before relying on this as a security control.
+ * `FixedWindowLimiter` is per process only: on a serverless deployment each
+ * instance keeps its own counters, so the effective limit is instances x limit.
+ * That is the fallback used when no shared store is configured.
+ * `SharedFixedWindowLimiter` is the one endpoints actually instantiate: it
+ * uses Upstash Redis REST when configured and falls back to the process-local
+ * window when it is not, or when Redis is unreachable.
  */
 
 export type RateLimitRule = { limit: number; windowMs: number };

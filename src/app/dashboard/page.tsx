@@ -32,7 +32,10 @@ export default async function DashboardPage({
       key={user.id}
       demo={false}
       identity={user.email || user.phone || "Your verified identity"}
-      breachEnabled={Boolean(process.env.HIBP_API_KEY)}
+      // Breach checks run whenever a verified email exists: HIBP when its key
+      // works, the free XposedOrNot source otherwise. The old HIBP-key-only
+      // flag labelled a working feature "Not configured".
+      breachEnabled={Boolean(user.email_confirmed_at)}
     />
   );
 }

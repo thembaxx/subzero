@@ -19,8 +19,12 @@ export type SourceStatus = {
   message: string;
 };
 
+export type BreachProvider = "hibp" | "xposedornot";
+
 export type DiscoveryResult = {
   accounts: Account[];
   sources: SourceStatus[];
+  /** Which breach source actually answered for this scan, if any. */
+  breachProvider?: BreachProvider | null;
   scannedAt: string;
 };

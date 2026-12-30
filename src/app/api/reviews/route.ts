@@ -1,7 +1,29 @@
 import { NextResponse } from "next/server";
 import { getServerClient } from "@/lib/supabase/server";
-import { clearReviews, listReviews, ReviewStoreError, saveReview } from "@/lib/review-store";
+import {
+  clearReviews,
+  listReviews,
+  ReviewLimitError,
+  ReviewStoreError,
+  saveReview,
+} from "@/lib/review-store";
 import { logError } from "@/lib/log";
+import { SharedFixedWindowLimiter } from "@/lib/rate-limit";
+
+/** Messages the shared validator throws are fixed strings; anything else is internal. */
+const VALIDATION_MESSAGES = [
+  "The saved review history is invalid. Export or clear it before saving again.",
+  "The saved review history cannot be read. Export or clear it before saving again.",
+  "The saved review history format is invalid.",
+  "The saved review history format or version is unsupported.",
+  "The saved review history contains duplicate domains.",
+  "The saved review history is too large.",
+  "This device has 200 account reviews. Export and clear history before adding more.",
+];
+
+function isValidationMessage(message: string): boolean {
+  return VALIDATION_MESSAGES.includes(message);
+}
 import { REVIEW_DECISIONS, REVIEW_NEXT_STEPS, type ReviewInput } from "@/lib/review-history";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +39,38 @@ function sameOrigin(request: Request): boolean {
 }
 
 const noStore = { "Cache-Control": "no-store, private" };
+
+/**
+ * Review writes are cheap to loop (each one upserts and re-reads up to 200
+ * rows), so they get the same shared-or-local limiter the scan endpoint uses.
+ */
+const reviewWriteLimiter = new SharedFixedWindowLimiter("reviews-write", {
+  limit: 60,
+  windowMs: 60 * 60 * 1000,
+});
+const reviewClearLimiter = new SharedFixedWindowLimiter("reviews-clear", {
+  limit: 10,
+  windowMs: 60 * 60 * 1000,
+});
+
+async function overBudget(
+  limiter: SharedFixedWindowLimiter,
+  userId: string,
+): Promise<NextResponse | null> {
+  const budget = await limiter.consume(userId);
+  if (budget.allowed) return null;
+  return NextResponse.json(
+    { error: "Too many review changes. Please try again shortly." },
+    {
+      status: 429,
+      headers: {
+        ...noStore,
+        "Retry-After": String(budget.retryAfterSeconds),
+        "X-RateLimit-Remaining": "0",
+      },
+    },
+  );
+}
 
 async function verifiedUser() {
   const client = await getServerClient();
@@ -73,6 +127,8 @@ export async function PUT(request: Request) {
   }
   const auth = await verifiedUser();
   if ("response" in auth) return auth.response;
+  const limited = await overBudget(reviewWriteLimiter, auth.user.id);
+  if (limited) return limited;
   let body: unknown;
   try {
     body = await request.json();
@@ -104,8 +160,18 @@ export async function PUT(request: Request) {
     });
     return NextResponse.json({ reviews }, { headers: noStore });
   } catch (error) {
+    if (error instanceof ReviewLimitError) {
+      return NextResponse.json({ error: error.message }, { status: 409, headers: noStore });
+    }
+    // Validation failures carry fixed, user-safe text from the shared
+    // validator; any other error is internal and its message never goes out.
     if (error instanceof Error && !(error instanceof ReviewStoreError)) {
-      return NextResponse.json({ error: error.message }, { status: 400, headers: noStore });
+      return NextResponse.json(
+        {
+          error: isValidationMessage(error.message) ? error.message : "That review is not valid.",
+        },
+        { status: 400, headers: noStore },
+      );
     }
     logError("reviews.save_failed", auth.user.id, error);
     return NextResponse.json(
@@ -129,6 +195,8 @@ export async function DELETE(request: Request) {
   }
   const auth = await verifiedUser();
   if ("response" in auth) return auth.response;
+  const limited = await overBudget(reviewClearLimiter, auth.user.id);
+  if (limited) return limited;
   try {
     await clearReviews(auth.client, auth.user.id);
     return NextResponse.json({ reviews: [] }, { headers: noStore });

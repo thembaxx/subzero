@@ -52,6 +52,7 @@ If the old project was deleted or paused, create a new one, then:
    The header logo is `https://subzero.themba.dev/icon-512.png` (served from the
    app, so it works wherever the app is deployed). If the site moves, update
    that one `src` in each file.
+
 2. Add `https://subzero.themba.dev/auth/callback` (and the preview URLs) to the
    redirect allowlist and set the Site URL.
 3. Optional: enable phone auth with an SMS provider.

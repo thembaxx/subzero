@@ -18,9 +18,18 @@ function contentSecurityPolicy(): string {
     "font-src 'self'",
     `connect-src ${connect}`,
     "frame-ancestors 'none'",
+    "frame-src 'none'",
     "object-src 'none'",
+    "worker-src 'self'",
+    "manifest-src 'self'",
+    "media-src 'self'",
     "base-uri 'self'",
     "form-action 'self'",
+    ...(production ? ["upgrade-insecure-requests"] : []),
+    // Note: script-src still allows 'unsafe-inline' because nonce-based CSP
+    // forces every page, including the static landing page, into dynamic
+    // rendering. Worth revisiting if the marketing page ever becomes dynamic
+    // for another reason.
   ].join("; ");
 }
 

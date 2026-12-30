@@ -51,11 +51,25 @@ export default function Privacy() {
         </p>
         <h2>Breach records tell part of the story.</h2>
         <p>
-          When the deployment has a Have I Been Pwned API key, your verified email address is sent
-          to that provider to check known breach records. Results can include affected services,
-          breach dates, and data categories. A historic breach does not confirm an active account,
-          and no match does not guarantee your information has never been exposed. Phone breach
-          discovery is not supported.
+          To check known breach records, your verified email address is sent to a third-party breach
+          provider. Which one answers depends on the deployment and on availability:
+        </p>
+        <ul>
+          <li>
+            <strong>Have I Been Pwned</strong> (haveibeenpwned.com) when the deployment has a
+            working API key for it.
+          </li>
+          <li>
+            <strong>XposedOrNot</strong> (xposedornot.com), a free source, when no Have I Been Pwned
+            key is configured, when the key is refused or expired, or when Have I Been Pwned cannot
+            be reached. It receives the same email address and returns known breach records.
+          </li>
+        </ul>
+        <p>
+          Results can include affected services, breach dates, and data categories. A historic
+          breach does not confirm an active account, and no match does not guarantee your
+          information has never been exposed. Phone breach discovery is not supported. Both
+          providers process the request under their own privacy policies.
         </p>
         <h2>Your CSV stays close.</h2>
         <p>

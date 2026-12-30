@@ -30,8 +30,9 @@ Trace accepts **no target email or phone number** from request payloads—lookup
   - Searches up to **24** recent non-spam/non-trash messages matching welcome/registration/verify/verification/signup subjects and fetches **`From` header metadata only** in batches of 4 (never message bodies).
   - Extracts sender domains and deduplicates them as _possible_ accounts.
   - Seals the Google refresh token with **AES-256-GCM** (bound to the user ID as AAD) inside an `httpOnly` cookie (`trace-gtoken`) under `TRACE_TOKEN_KEY`, refreshing the access token server-side when Supabase drops `provider_token`. Revoked grants show as ended with a Reconnect option.
-- **Known breach lookups (Have I Been Pwned):**
+- **Known breach lookups (Have I Been Pwned, with a free XposedOrNot fallback):**
   - Queries HIBP v3 for the verified email address only (phone breach lookup is not supported).
+  - When `HIBP_API_KEY` is unset, refused, or HIBP is unreachable, the verified email address is sent to **XposedOrNot** (`api.xposedornot.com`) instead, and the dashboard labels the source that actually answered.
   - Returns historical breach titles, dates, and exposed data classes.
   - Distinguishes configuration faults (refused/expired `401` key or `403` plan), rate limits (`429`), and clean (`404`) responses explicitly.
 - **Browser-local CSV import:**

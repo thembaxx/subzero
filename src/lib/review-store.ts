@@ -5,6 +5,13 @@ import {
   type ReviewInput,
   type ReviewRecord,
 } from "./review-history";
+
+/**
+ * Mirrors the local store's ceiling. listReviews reads at most this many rows,
+ * so a table that grew past it would silently drop the oldest reviews from
+ * every response.
+ */
+const MAX_RECORDS = 200;
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 /**
@@ -43,6 +50,9 @@ function toRecord(row: Row): ReviewRecord | null {
 
 export class ReviewStoreError extends Error {}
 
+/** Same ceiling the local store enforces, so the two backends agree. */
+export class ReviewLimitError extends Error {}
+
 export async function listReviews(client: SupabaseClient, userId: string): Promise<ReviewRecord[]> {
   const { data, error } = await client
     .from("account_reviews")
@@ -65,6 +75,15 @@ export async function saveReview(
   input: ReviewInput,
 ): Promise<ReviewRecord[]> {
   const record = createReviewRecord(input);
+  // Replacing an existing row for the same domain must not count against the
+  // ceiling, so check whether this domain is already stored before counting.
+  const existing = await listReviews(client, userId);
+  const isNewDomain = !existing.some((item) => item.domain === record.domain);
+  if (isNewDomain && existing.length >= MAX_RECORDS) {
+    throw new ReviewLimitError(
+      "This account has 200 saved reviews. Clear some before adding more.",
+    );
+  }
   const { error } = await client.from("account_reviews").upsert(
     {
       user_id: userId,

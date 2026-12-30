@@ -387,6 +387,14 @@ export function Dashboard({
       });
       const data = (await response.json().catch(() => ({}))) as { error?: string };
       if (!response.ok) throw new Error(data.error ?? "Your account could not be deleted.");
+      // The server cascades the database rows; the browser copy written by the
+      // local fallback is ours to remove. Erasure means erasure.
+      try {
+        const localKey = await reviewStorageKey(identity, false).catch(() => null);
+        if (localKey) localStorage.removeItem(localKey);
+      } catch {
+        // Storage blocked or unavailable: nothing was written there to clear.
+      }
       setNotice("Your account was deleted.");
       setAccounts([]);
       setReviews([]);
@@ -756,8 +764,9 @@ export function Dashboard({
             <div className="dashboard-bottom-note">
               <span>
                 <ShieldCheck size={15} />
-                Scan results stay in this visit. Saved reviews remain on this browser until you
-                clear them.
+                {serverStore
+                  ? "Scan results stay in this visit. Saved reviews are stored with your account and follow you to another device."
+                  : "Scan results stay in this visit. Saved reviews remain on this browser until you clear them."}
               </span>
               <button className="text-button" onClick={() => fileInput.current?.click()}>
                 <Plus size={14} />
@@ -786,6 +795,7 @@ export function Dashboard({
         <AccountDetail
           account={selected}
           key={selected.domain}
+          serverStore={serverStore}
           review={reviews.find((review) => review.domain === selected.domain.toLowerCase())}
           onSaveReview={(input) => {
             const local = () => {

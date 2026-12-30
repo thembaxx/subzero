@@ -6,6 +6,19 @@ export const dynamic = "force-dynamic";
 
 const PROBE_CACHE_TTL_MS = 60_000;
 let cachedBreachProbe: { key: string; expiresAt: number; check: Check } | null = null;
+/**
+ * The free fallback provider is probed unauthenticated on every /api/health
+ * call, and its free tier is per-IP behind Cloudflare. Without this cache a
+ * loop of health checks is enough to get the deployment challenged and take
+ * the fallback away from real scans.
+ */
+let cachedFallbackProbe: {
+  expiresAt: number;
+  ok: boolean;
+  status?: number;
+  challenged?: boolean;
+  detail?: string;
+} | null = null;
 
 /**
  * `detail` names which capability is misconfigured, which is useful to the
@@ -207,38 +220,60 @@ export async function GET(request: Request) {
   // 5. The free fallback provider. No key required, so this only reports
   //    whether it is answering right now: its free tier is per-IP and sits
   //    behind Cloudflare, so a serverless deployment can get challenged.
-  try {
-    const res = await fetch(
-      "https://api.xposedornot.com/v1/check-email/trace-health-probe%40example.com",
-      {
-        headers: { "user-agent": "Trace-Digital-Footprint" },
-        cache: "no-store",
-        signal: AbortSignal.timeout(8000),
-      },
-    );
-    const contentType = res.headers.get("content-type") ?? "";
-    fallbackUsable = res.ok && !contentType.includes("text/html");
-    logEvent({
-      event: "health.breach_fallback_probe",
-      outcome: fallbackUsable ? "ok" : "failed",
-      code: String(res.status),
-    });
+  //    Cached for the same 60s as the keyed probe: an unauthenticated caller
+  //    must not be able to trigger one outbound call per GET.
+  if (cachedFallbackProbe && cachedFallbackProbe.expiresAt > Date.now()) {
+    fallbackUsable = cachedFallbackProbe.ok;
     checks.push({
       id: "breach-fallback",
-      ok: fallbackUsable,
+      ok: cachedFallbackProbe.ok,
       informational: true,
-      detail: fallbackUsable
-        ? undefined
-        : res.status === 429 || contentType.includes("text/html")
-          ? "XposedOrNot's free tier challenged this server (per-IP Cloudflare limit). The breach source may fail when HIBP is unavailable."
-          : `XposedOrNot answered ${res.status}.`,
+      detail: cachedFallbackProbe.detail,
     });
-  } catch {
+  } else {
+    let probe: NonNullable<typeof cachedFallbackProbe>;
+    try {
+      const res = await fetch(
+        "https://api.xposedornot.com/v1/check-email/trace-health-probe%40example.com",
+        {
+          headers: { "user-agent": "Trace-Digital-Footprint" },
+          cache: "no-store",
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      const contentType = res.headers.get("content-type") ?? "";
+      const challenged = contentType.includes("text/html");
+      fallbackUsable = res.ok && !challenged;
+      logEvent({
+        event: "health.breach_fallback_probe",
+        outcome: fallbackUsable ? "ok" : "failed",
+        code: String(res.status),
+      });
+      probe = {
+        expiresAt: Date.now() + PROBE_CACHE_TTL_MS,
+        ok: fallbackUsable,
+        status: res.status,
+        challenged,
+        detail: fallbackUsable
+          ? undefined
+          : res.status === 429 || challenged
+            ? "XposedOrNot's free tier challenged this server (per-IP Cloudflare limit). The breach source may fail when HIBP is unavailable."
+            : `XposedOrNot answered ${res.status}.`,
+      };
+    } catch {
+      fallbackUsable = false;
+      probe = {
+        expiresAt: Date.now() + PROBE_CACHE_TTL_MS,
+        ok: false,
+        detail: "XposedOrNot could not be reached from this server.",
+      };
+    }
+    cachedFallbackProbe = probe;
     checks.push({
       id: "breach-fallback",
-      ok: false,
+      ok: probe.ok,
       informational: true,
-      detail: "XposedOrNot could not be reached from this server.",
+      detail: probe.detail,
     });
   }
 

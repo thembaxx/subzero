@@ -8,12 +8,21 @@ export const metadata: Metadata = {
   description:
     "Meet your digital footprint. Verify your identity, discover possible accounts from your own data, and understand known exposures with Trace.",
   applicationName: "Trace",
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"),
   appleWebApp: { capable: true, statusBarStyle: "default", title: "Trace" },
   icons: { icon: "/icon.svg", apple: "/apple-touch-icon.png" },
   openGraph: {
     title: "Trace — You’re online. Know where.",
     description: "A little clarity. A lot more control over your digital footprint.",
     type: "website",
+    siteName: "Trace",
+    images: [{ url: "/icon-512.png", width: 512, height: 512, alt: "Trace" }],
+  },
+  twitter: {
+    card: "summary",
+    title: "Trace — You’re online. Know where.",
+    description: "A little clarity. A lot more control over your digital footprint.",
+    images: ["/icon-512.png"],
   },
 };
 

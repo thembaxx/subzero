@@ -15,11 +15,14 @@ import { AccountAvatar } from "./AccountTable";
 export function AccountDetail({
   account,
   review,
+  serverStore,
   onSaveReview,
   onClose,
 }: {
   account: Account;
   review?: ReviewRecord;
+  /** True when reviews are saved to the account rather than this browser. */
+  serverStore: boolean;
   onSaveReview: (input: ReviewInput) => void;
   onClose: () => void;
 }) {
@@ -67,10 +70,12 @@ export function AccountDetail({
           </h3>
           <p>
             {account.exposure.title} ·{" "}
-            {new Date(`${account.exposure.date}T00:00:00`).toLocaleDateString("en", {
-              year: "numeric",
-              month: "short",
-            })}
+            {account.exposure.date
+              ? new Date(`${account.exposure.date}T00:00:00`).toLocaleDateString("en", {
+                  year: "numeric",
+                  month: "short",
+                })
+              : "date unknown"}
           </p>
           <span>Information reported in this breach</span>
           <div className="data-tags">
@@ -155,13 +160,19 @@ export function AccountDetail({
         {saveError && <p role="alert">{saveError}</p>}
         <button type="submit" className="button button-outline">
           <Check size={17} />
-          {review ? "Save updated review on this device" : "Save review on this device"}
+          {review
+            ? serverStore
+              ? "Save updated review"
+              : "Save updated review on this device"
+            : serverStore
+              ? "Save review"
+              : "Save review on this device"}
         </button>
       </form>
       <p className="detail-visit-note">
-        Reviews stay in this browser for this identity. They do not sync to another device. You
-        manage security settings and closure directly with the service; choosing a next step does
-        not complete it.
+        {serverStore
+          ? "Reviews are saved to your account and follow you to another device. You manage security settings and closure directly with the service; choosing a next step does not complete it."
+          : "Reviews stay in this browser for this identity. They do not sync to another device. You manage security settings and closure directly with the service; choosing a next step does not complete it."}
       </p>
     </Dialog>
   );
