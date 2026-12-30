@@ -1,7 +1,14 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import { Analytics } from "@vercel/analytics/next";
 import { Providers } from "@/components/Providers";
+import { CSP_NONCE_HEADER } from "@/lib/csp";
 import "./globals.css";
+
+// Reading the nonce header makes the layout dynamic, which is what lets the
+// per-request CSP nonce be attached to inline scripts. Without it Next.js
+// prerenders the page and there is no nonce to attach.
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: { default: "Trace — Your digital life, in your hands.", template: "%s · Trace" },
@@ -37,11 +44,12 @@ export const viewport: Viewport = {
   ],
 };
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  const nonce = (await headers()).get(CSP_NONCE_HEADER) ?? undefined;
   return (
     <html lang="en" suppressHydrationWarning>
       <body>
-        <Providers>{children}</Providers>
+        <Providers nonce={nonce}>{children}</Providers>
         <Analytics />
       </body>
     </html>
