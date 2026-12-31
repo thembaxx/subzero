@@ -5,6 +5,7 @@ import type { MetadataRoute } from "next";
  * callback and the API are not for crawlers.
  */
 export default function robots(): MetadataRoute.Robots {
+  const site = process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/+$/, "");
   return {
     rules: [
       {
@@ -13,5 +14,6 @@ export default function robots(): MetadataRoute.Robots {
         disallow: ["/dashboard", "/api/", "/auth/", "/offline.html"],
       },
     ],
+    ...(site ? { sitemap: `${site}/sitemap.xml` } : {}),
   };
 }

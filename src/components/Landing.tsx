@@ -27,19 +27,27 @@ import {
 } from "lucide-react";
 import { Logo, TraceMark } from "./Logo";
 import { ThemeToggle } from "./ThemeToggle";
-import { AuthDialog } from "./AuthDialog";
 import { InstallButton } from "./InstallButton";
 
-const Sculpture = dynamic(() => import("./IdentitySculpture"), {
+// Sign-in (and its libphonenumber-js + Supabase browser-client chunks) loads
+// only when the dialog is opened, not with the marketing page.
+const AuthDialog = dynamic(() => import("./AuthDialog").then((mod) => mod.AuthDialog), {
   ssr: false,
-  loading: () => (
+});
+
+// Three.js is a large decorative chunk: load it only on wide viewports that
+// have not asked for reduced motion, and only after the page is idle.
+const Sculpture = dynamic(() => import("./IdentitySculpture"), { ssr: false });
+
+function SculptureFallback() {
+  return (
     <div className="identity-sculpture">
       <div className="sculpture-fallback">
         <TraceMark />
       </div>
     </div>
-  ),
-});
+  );
+}
 
 const features = [
   {
@@ -96,6 +104,8 @@ export function Landing() {
   const [activeFeature, setActiveFeature] = useState(0);
   const [step, setStep] = useState(0);
   const [authNotice, setAuthNotice] = useState("");
+  const [sculptureAllowed, setSculptureAllowed] = useState(false);
+  const [sculptureReady, setSculptureReady] = useState(false);
   const StepIcon = steps[step].icon;
   useEffect(() => {
     const state = new URLSearchParams(window.location.search).get("auth");
@@ -103,6 +113,37 @@ export function Landing() {
       setAuthNotice("That sign-in link has expired. Request a fresh link to continue.");
     if (state === "required") setAuth(true);
   }, []);
+  useEffect(() => {
+    const query = window.matchMedia(
+      "(min-width: 900px) and (prefers-reduced-motion: no-preference)",
+    );
+    const update = () => setSculptureAllowed(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    if (!sculptureAllowed) {
+      setSculptureReady(false);
+      return;
+    }
+    let cancelled = false;
+    const idleWindow = window as unknown as {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    const reveal = () => {
+      if (!cancelled) setSculptureReady(true);
+    };
+    const handle = idleWindow.requestIdleCallback
+      ? idleWindow.requestIdleCallback(reveal, { timeout: 1500 })
+      : window.setTimeout(reveal, 250);
+    return () => {
+      cancelled = true;
+      if (idleWindow.cancelIdleCallback) idleWindow.cancelIdleCallback(handle);
+      else window.clearTimeout(handle);
+    };
+  }, [sculptureAllowed]);
 
   useGSAP(
     () => {
@@ -209,7 +250,7 @@ export function Landing() {
         </div>
       )}
 
-      <section className="hero container" id="main-content">
+      <section className="hero container" id="main-content" tabIndex={-1}>
         <div className="hero-copy">
           <div className="hero-eyebrow">
             <span />A little clarity. A lot more control.
@@ -244,7 +285,7 @@ export function Landing() {
           <div className="art-coordinate coordinate-top">
             <span />A trace of you.
           </div>
-          <Sculpture />
+          {sculptureAllowed && sculptureReady ? <Sculpture /> : <SculptureFallback />}
           <div className="art-label">
             <span className="art-label-icon">
               <ShieldCheck size={20} />

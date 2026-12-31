@@ -18,7 +18,7 @@ When external providers are not configured, Trace runs as a clearly labelled int
 - `/api/auth/providers` reads enabled sign-in methods directly from Supabase so unavailable options stay hidden. Setting `GOOGLE_OAUTH_READY=false` hides Google even if Supabase marks it enabled.
 - All authenticated routes (`/dashboard`, `/api/discovery`, `/api/reviews`, `/api/account`) independently verify the Supabase user and confirmed email/phone on the server.
 - `src/proxy.ts` refreshes session cookies across `/dashboard`, `/api/discovery`, `/api/reviews`, and `/api/account`.
-- Signing out calls `POST /api/auth/logout`, which expires the `httpOnly` `trace-gtoken` cookie server-side.
+- Signing out calls `POST /api/auth/logout` while the session is still valid, revoking the connected Google grant and expiring the `httpOnly` `trace-gtoken` cookie server-side.
 
 ### 2. Footprint discovery (read-only evidence)
 
@@ -51,16 +51,17 @@ Trace accepts **no target email or phone number** from request payloads—lookup
   - **Report export** downloads the current dashboard footprint and reviews as a local JSON file.
   - **Export my data** (`GET /api/account`) downloads the account identity metadata and server-stored reviews Trace holds.
 - **Account deletion (`DELETE /api/account`):**
-  - Available when `SUPABASE_SERVICE_ROLE_KEY` is configured (server-only). Deletes the caller’s own Supabase auth user (cascading to `public.account_reviews`) and clears the `trace-gtoken` cookie with matching attributes.
+  - Requires a verified email or phone and is available when `SUPABASE_SERVICE_ROLE_KEY` is configured (server-only). Deletes the caller's own Supabase auth user (cascading to `public.account_reviews`), revokes any connected Google grant, and clears the `trace-gtoken` cookie with matching attributes.
+- **Local review merge:** if reviews were saved to browser `localStorage` while the server table was unavailable and the table later comes back, the dashboard offers a one-time merge into the account instead of hiding the browser copy.
 
 ### 4. Operational hardening
 
 - **Rate limiting:** `POST /api/discovery` allows **6 scans per identity per hour** using `SharedFixedWindowLimiter` (Upstash Redis REST `/pipeline` when configured, with automatic fallback to an in-memory fixed-window limiter).
-- **Health check (`GET /api/health`):** reports public `ok` flags for Supabase reachability, Google inbox refresh config, Google OAuth visibility, `TRACE_TOKEN_KEY`, `HIBP_API_KEY` presence, live HIBP key acceptance (cached 60 seconds), `SUPABASE_SERVICE_ROLE_KEY`, and `shared-rate-limit`. Plain-language failure details are returned only when `x-health-token` matches `HEALTH_DETAIL_TOKEN` (timing-safe comparison).
+- **Health check (`GET /api/health`):** reports public `ok` flags plus an `informational` marker for optional capabilities (Google inbox refresh, Google OAuth visibility, `TRACE_TOKEN_KEY`, HIBP key presence/acceptance, `breach-fallback`, `SUPABASE_SERVICE_ROLE_KEY`, `shared-rate-limit`). Only required checks (Supabase reachability/configuration and `breach-source`) decide the overall `ok` verdict. Upstream probes are cached briefly, coalesced in-process, and the endpoint is rate limited per client address. Plain-language failure details are returned only when `x-health-token` matches `HEALTH_DETAIL_TOKEN` (timing-safe comparison).
 - **Structured logging & alerting:** `src/lib/log.ts` writes single-line JSON events without emails, tokens, or request bodies. Failed events can optionally be forwarded non-blockingly to `ERROR_ALERT_WEBHOOK_URL` (HTTPS).
 - **Security headers & CSP:** configured in `next.config.ts` (`X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `HSTS`, `Content-Security-Policy`, and `no-store, private` on `/api/*` and `/dashboard`).
 - **Analytics:** includes `@vercel/analytics` for aggregate page-view metrics; no advertising scripts.
-- **PWA & accessibility:** includes a web app manifest, standard/maskable icons, install button, and service worker caching only `/offline.html` and public icons (never dashboard, auth, or API responses). Respects `prefers-reduced-motion`, native dialog focus/Escape handling, keyboard-navigable country selector, and WebGL-safe Three.js cleanup.
+- **PWA & accessibility:** includes a web app manifest, standard/maskable icons, install button, and service worker caching only `/offline.html` and public icons (never dashboard, auth, or API responses). Respects `prefers-reduced-motion` (the decorative Three.js sculpture only loads on wide viewports that have not asked for reduced motion), native dialog focus/Escape handling with in-page confirmation dialogs instead of `window.confirm`, keyboard-navigable country selector, and WebGL-safe Three.js cleanup.
 
 ---
 
@@ -84,7 +85,7 @@ pnpm dev
 
 Open `http://localhost:3000`, or go straight to `http://localhost:3000/dashboard?demo=1` for the no-credentials demo.
 
-`pnpm dev` and `pnpm build` download missing Satoshi webfonts from Fontshare into ignored local assets (`public/fonts/LICENSE.txt`). Browser page loads use self-hosted fonts without contacting Fontshare.
+`pnpm dev` and `pnpm build` download missing Satoshi webfonts from Fontshare into ignored local assets (`public/fonts/satoshi-*.woff2`; Fontshare's licence text is kept at `public/fonts/LICENSE.txt`). Browser page loads use self-hosted fonts without contacting Fontshare.
 
 ---
 
@@ -94,6 +95,7 @@ Copy `.env.example` to `.env.local` for local development, or configure them in 
 
 | Variable                                              | Required        | Purpose                                                                          |
 | ----------------------------------------------------- | --------------- | -------------------------------------------------------------------------------- |
+| `NEXT_PUBLIC_SITE_URL`                                | Recommended     | Public HTTPS origin for canonical metadata, sitemap URLs, and `robots.txt`       |
 | `NEXT_PUBLIC_SUPABASE_URL`                            | Yes (live auth) | Supabase project URL                                                             |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`                | Yes (live auth) | Supabase public publishable/anon key (never service-role)                        |
 | `SUPABASE_SERVICE_ROLE_KEY`                           | Optional        | Server-only key enabling **Delete my account** (`DELETE /api/account`)           |

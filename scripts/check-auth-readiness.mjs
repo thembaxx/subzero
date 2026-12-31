@@ -1,6 +1,6 @@
 import { mkdir, writeFile, appendFile } from "node:fs/promises";
 
-const base = new URL(process.env.PRODUCTION_URL || "https://subzero-five.vercel.app/");
+const base = new URL(process.env.PRODUCTION_URL || "https://subzero.themba.dev/");
 if (
   base.protocol !== "https:" ||
   base.username ||

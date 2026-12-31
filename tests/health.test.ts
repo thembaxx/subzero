@@ -45,6 +45,31 @@ void test("health reports missing configuration as failing checks, not a crash",
   assert.ok(body.checks.every((check) => check.detail === undefined));
 });
 
+void test("optional feature checks are informational and never fail the verdict alone", async () => {
+  clearEnv();
+  const GET = await loadHealth();
+  const response = await GET(new Request("http://localhost/api/health"));
+  const body = (await response.json()) as {
+    ok: boolean;
+    checks: { id: string; ok: boolean; informational?: boolean }[];
+  };
+  for (const id of ["token-store", "account-deletion", "shared-rate-limit"]) {
+    const check = body.checks.find((item) => item.id === id);
+    assert.ok(check, `${id} should be reported`);
+    assert.equal(check?.ok, false);
+    assert.equal(check?.informational, true, `${id} should be informational`);
+  }
+  // Google checks are conditional on a reachable Supabase project, but every
+  // check that is reported for an optional feature must be informational.
+  for (const check of body.checks.filter((item) =>
+    ["google-inbox-refresh", "google-oauth-visible"].includes(item.id),
+  )) {
+    assert.equal(check.informational, true, `${check.id} should be informational`);
+  }
+  // Supabase config is required, so the verdict is still false here.
+  assert.equal(body.ok, false);
+});
+
 void test("health treats an absent HIBP key as informational when the free source answers", async () => {
   clearEnv();
   const GET = await loadHealth();

@@ -17,8 +17,16 @@ export function Dialog({
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
-    dialog?.showModal();
-    return () => dialog?.close();
+    if (!dialog) return;
+    dialog.showModal();
+    // Start at the first field when there is one; otherwise the native focus
+    // handling keeps focus on the close button.
+    dialog
+      .querySelector<HTMLElement>(
+        "input:not([type='hidden']):not([disabled]), select:not([disabled]), textarea:not([disabled])",
+      )
+      ?.focus();
+    return () => dialog.close();
   }, []);
   return (
     <dialog

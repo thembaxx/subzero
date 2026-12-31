@@ -1,11 +1,19 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { logEvent } from "@/lib/log";
+import { SharedFixedWindowLimiter } from "@/lib/rate-limit";
+import { clientAddress, createTtlCache } from "@/lib/ttl-cache";
 import { isXonCoolingDown, noteXonRateLimited } from "@/lib/xon-backoff";
 
 export const dynamic = "force-dynamic";
 
+const healthLimiter = new SharedFixedWindowLimiter("health", {
+  limit: 120,
+  windowMs: 60_000,
+});
 const PROBE_CACHE_TTL_MS = 60_000;
+const SUPABASE_PROBE_TTL_MS = 30_000;
+const supabaseProbeCache = createTtlCache<Check>(SUPABASE_PROBE_TTL_MS);
 let cachedBreachProbe: { key: string; expiresAt: number; check: Check } | null = null;
 /**
  * The free fallback provider is probed unauthenticated from /api/health, and
@@ -66,11 +74,24 @@ type Check = {
 };
 
 export async function GET(request: Request) {
+  const budget = await healthLimiter.consume(clientAddress(request));
+  if (!budget.allowed) {
+    return NextResponse.json(
+      { ok: false, error: "Too many health checks. Please try again shortly." },
+      {
+        status: 429,
+        headers: { "Cache-Control": "no-store", "Retry-After": String(budget.retryAfterSeconds) },
+      },
+    );
+  }
+
   const checks: Check[] = [];
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
-  // 1. Supabase reachable and answering at all.
+  // 1. Supabase reachable and answering at all. Cached briefly and coalesced
+  //    in-process so an anonymous burst cannot turn into a burst of upstream
+  //    calls; a failed probe is still re-tried on the next request.
   let supabaseOk = false;
   if (!url || !key) {
     checks.push({
@@ -81,19 +102,26 @@ export async function GET(request: Request) {
   } else {
     try {
       const endpoint = new URL("/auth/v1/settings", url);
-      const result = await fetch(endpoint, {
-        headers: { apikey: key },
-        cache: "no-store",
-        signal: AbortSignal.timeout(5000),
+      const check = await supabaseProbeCache.get(`${endpoint.href}|${key}`, async () => {
+        try {
+          const result = await fetch(endpoint, {
+            headers: { apikey: key },
+            cache: "no-store",
+            signal: AbortSignal.timeout(5000),
+          });
+          return {
+            id: "supabase-reachable",
+            ok: result.ok,
+            detail: result.ok
+              ? undefined
+              : "The Supabase project did not answer. Its URL may point at a deleted or paused project.",
+          };
+        } catch {
+          throw new Error("Supabase host unreachable");
+        }
       });
-      supabaseOk = result.ok;
-      checks.push({
-        id: "supabase-reachable",
-        ok: result.ok,
-        detail: result.ok
-          ? undefined
-          : "The Supabase project did not answer. Its URL may point at a deleted or paused project.",
-      });
+      supabaseOk = check.ok;
+      checks.push(check);
     } catch {
       checks.push({
         id: "supabase-reachable",
@@ -110,6 +138,7 @@ export async function GET(request: Request) {
     checks.push({
       id: "google-inbox-refresh",
       ok: hasClient,
+      informational: true,
       detail: hasClient
         ? undefined
         : "GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET are unset: a connected inbox works once and cannot refresh after sign-in.",
@@ -117,16 +146,20 @@ export async function GET(request: Request) {
     checks.push({
       id: "google-oauth-visible",
       ok: googleReady,
+      informational: true,
       detail: googleReady
         ? undefined
         : "GOOGLE_OAUTH_READY=false hides Google sign-in by configuration.",
     });
   }
 
-  // 3. Configuration that only affects one feature, reported regardless.
+  // 3. Configuration that only affects one feature, reported regardless. These
+  //    are informational: the app still runs with email sign-in, a local
+  //    review fallback, and process-local rate limiting.
   checks.push({
     id: "token-store",
     ok: Boolean(process.env.TRACE_TOKEN_KEY),
+    informational: true,
     detail: process.env.TRACE_TOKEN_KEY
       ? undefined
       : "TRACE_TOKEN_KEY is unset: a connected inbox cannot be refreshed.",
@@ -142,6 +175,7 @@ export async function GET(request: Request) {
   checks.push({
     id: "account-deletion",
     ok: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+    informational: true,
     detail: process.env.SUPABASE_SERVICE_ROLE_KEY
       ? undefined
       : "SUPABASE_SERVICE_ROLE_KEY is unset: account deletion reports not available.",
@@ -152,6 +186,7 @@ export async function GET(request: Request) {
   checks.push({
     id: "shared-rate-limit",
     ok: hasSharedLimiter,
+    informational: true,
     detail: hasSharedLimiter
       ? undefined
       : "UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN are unset: rate limiting falls back to process-local memory.",
@@ -227,7 +262,18 @@ export async function GET(request: Request) {
   //    behind Cloudflare, so a serverless deployment can get challenged.
   //    Long TTL (15 min, not 60s) because the published cap is 25/hour per IP
   //    and this probe shares that IP with every user scan.
-  if (isXonCoolingDown()) {
+  if (hibpAccepted === true) {
+    // The keyed provider answered, so the free fallback is not needed for this
+    // deployment to be healthy. Do not spend the shared per-IP XON budget on a
+    // probe whose answer cannot change the verdict.
+    fallbackUsable = true;
+    checks.push({
+      id: "breach-fallback",
+      ok: true,
+      informational: true,
+      detail: "Not probed: Have I Been Pwned is accepted, so the fallback is not needed.",
+    });
+  } else if (isXonCoolingDown()) {
     // A scan just saw a 429: report the provider as busy without spending
     // another request from the same per-IP budget to confirm it.
     fallbackUsable = false;

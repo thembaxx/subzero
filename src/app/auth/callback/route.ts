@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { safeRedirectPath } from "@/lib/auth";
+import { requestOrigin } from "@/lib/request-origin";
 import { getServerClient } from "@/lib/supabase/server";
 import {
   GOOGLE_REFRESH_COOKIE,
@@ -25,10 +26,7 @@ export async function GET(request: Request) {
       if (refreshToken && userId) {
         const sealed = await sealRefreshToken(refreshToken, userId);
         if (sealed) {
-          const secure =
-            url.protocol === "https:" || url.hostname === "localhost"
-              ? url.protocol === "https:"
-              : true;
+          const secure = requestOrigin(request).startsWith("https://");
           response.cookies.set(GOOGLE_REFRESH_COOKIE, sealed, refreshCookieOptions(secure));
         }
       }

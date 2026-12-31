@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -38,14 +39,27 @@ import {
 } from "@/lib/review-history";
 import { DashboardSources } from "./DashboardSources";
 import { Dialog } from "./Dialog";
-import { AuthDialog } from "./AuthDialog";
 import { demoAccounts } from "@/lib/demo";
 import { importAccounts } from "@/lib/csv";
 import { mergeAccounts } from "@/lib/accounts";
 import { getBrowserClient } from "@/lib/supabase/client";
 import type { Account, DiscoveryResult, SourceStatus } from "@/lib/types";
 
+// The sign-in dialog (and with it libphonenumber-js + the Supabase browser
+// client) is loaded only when someone actually opens it.
+const AuthDialog = dynamic(() => import("./AuthDialog").then((mod) => mod.AuthDialog), {
+  ssr: false,
+});
+
 type View = "overview" | "accounts" | "exposures" | "sources";
+
+type ConfirmDialogState = {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onCancel: () => void;
+  onConfirm: () => void | Promise<void>;
+};
 const navigation = [
   { id: "overview", label: "Overview", icon: Grid2X2 },
   { id: "accounts", label: "Your accounts", icon: Layers },
@@ -106,6 +120,11 @@ export function Dashboard({
   const [historyKey, setHistoryKey] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [historyRaw, setHistoryRaw] = useState<string | null>(null);
+  // Local reviews found when the server store starts answering: they must be
+  // surfaced so a review saved during a fallback outage is not silently hidden.
+  const [pendingLocal, setPendingLocal] = useState<ReviewRecord[]>([]);
+  const [pendingLocalKey, setPendingLocalKey] = useState("");
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
   // True when the server review store answered; false means this browser's
   // localStorage is the store instead (the demo, or a deployment whose database
   // table has not been created yet).
@@ -122,6 +141,8 @@ export function Dashboard({
     setHistoryError("");
     setHistoryRaw(null);
     setServerStore(false);
+    setPendingLocal([]);
+    setPendingLocalKey("");
 
     // The demo's sample identity is one fixed string, so scope demo history to
     // this browser instead: two visitors on one machine must not share reviews.
@@ -159,10 +180,38 @@ export function Dashboard({
             void loadLocal();
             return;
           }
-          const data = (await response.json()) as { reviews?: ReviewRecord[] };
+          let data: { reviews?: unknown };
+          try {
+            data = (await response.json()) as { reviews?: unknown };
+          } catch {
+            void loadLocal();
+            return;
+          }
           if (!active) return;
-          setReviews(data.reviews ?? []);
+          const serverReviews = Array.isArray(data.reviews) ? (data.reviews as ReviewRecord[]) : [];
+          setReviews(serverReviews);
           setServerStore(true);
+          // Reviews saved while the table was missing live only in this
+          // browser. Read them now and offer a one-time merge so they are not
+          // orphaned behind the server store.
+          const key = await reviewStorageKey(scope, demo).catch(() => "");
+          if (!key || !active) return;
+          let local: ReviewRecord[];
+          try {
+            local = readReviewHistory(localStorage.getItem(key));
+          } catch {
+            return;
+          }
+          const pending = local.filter((record) => {
+            const serverRecord = serverReviews.find((item) => item.domain === record.domain);
+            return (
+              !serverRecord || Date.parse(record.reviewedAt) > Date.parse(serverRecord.reviewedAt)
+            );
+          });
+          if (pending.length) {
+            setPendingLocal(pending);
+            setPendingLocalKey(key);
+          }
         })
         .catch(() => {
           if (active) void loadLocal();
@@ -187,6 +236,26 @@ export function Dashboard({
   const reviewedCount = accounts.filter((account) => reviewed.has(account.id)).length;
   const activeLabel = navigation.find((item) => item.id === view)?.label;
 
+  function askConfirm(options: {
+    title: string;
+    message: string;
+    confirmLabel: string;
+  }): Promise<boolean> {
+    return new Promise((resolve) => {
+      setConfirmDialog({
+        ...options,
+        onCancel: () => {
+          setConfirmDialog(null);
+          resolve(false);
+        },
+        onConfirm: () => {
+          setConfirmDialog(null);
+          resolve(true);
+        },
+      });
+    });
+  }
+
   async function scan() {
     setBusy(true);
     setError("");
@@ -206,9 +275,13 @@ export function Dashboard({
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
         });
-        const result = (await response.json()) as DiscoveryResult & { error?: string };
+        const result = (await response.json().catch(() => null)) as
+          | (DiscoveryResult & { error?: string })
+          | null;
         if (!response.ok)
-          throw new Error(result.error ?? "The scan could not be completed. Please try again.");
+          throw new Error(result?.error ?? "The scan could not be completed. Please try again.");
+        if (!result || !Array.isArray(result.accounts) || !Array.isArray(result.sources))
+          throw new Error("The scan returned an unexpected response. Please try again.");
         // Keep what an earlier scan already found: a rescan that returns fewer
         // results (an expired inbox, a rate-limited breach provider) must not
         // silently delete accounts the user was looking at.
@@ -301,6 +374,18 @@ export function Dashboard({
     }
   }
 
+  function saveDownload(filename: string, contents: string) {
+    const url = URL.createObjectURL(new Blob([contents], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    // Some browsers cancel a download if the object URL is revoked synchronously.
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function download() {
     const report = {
       name: "Trace footprint report",
@@ -311,29 +396,22 @@ export function Dashboard({
       reviews,
       unreadableReviewHistory: historyRaw,
     };
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify(report, null, 2)], { type: "application/json" }),
-    );
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "trace-footprint.json";
-    link.click();
-    URL.revokeObjectURL(url);
+    saveDownload("trace-footprint.json", JSON.stringify(report, null, 2));
     setNotice("Your report was downloaded to this device.");
   }
 
   async function signOut() {
     if (!demo) {
+      // Call the server logout while the session and sealed cookie still exist:
+      // the server needs the user id to decrypt and revoke the Google grant.
+      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(
+        () => undefined,
+      );
       const result = await getBrowserClient()?.auth.signOut();
       if (result?.error) {
         setError("Sign-out couldn’t be completed. Please try again.");
         return;
       }
-      // Expire the httpOnly Google refresh cookie server-side; document.cookie
-      // cannot clear httpOnly cookies.
-      await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(
-        () => undefined,
-      );
     }
     setAccounts([]);
     setReviews([]);
@@ -346,19 +424,14 @@ export function Dashboard({
     setNotice("");
     try {
       const response = await fetch("/api/account", { credentials: "same-origin" });
-      const data: unknown = await response.json();
+      const data: unknown = await response.json().catch(() => null);
       if (!response.ok) {
-        const errorBody = data as { error?: string };
+        const errorBody = (data ?? {}) as { error?: string };
         throw new Error(errorBody.error ?? "Your data could not be exported.");
       }
-      const url = URL.createObjectURL(
-        new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
-      );
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = "trace-account-export.json";
-      link.click();
-      URL.revokeObjectURL(url);
+      if (!data || typeof data !== "object")
+        throw new Error("The account export returned an unexpected response.");
+      saveDownload("trace-account-export.json", JSON.stringify(data, null, 2));
       setNotice("A copy of your account data was downloaded to this device.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Your data could not be exported.");
@@ -369,15 +442,21 @@ export function Dashboard({
     setError("");
     setNotice("");
     if (
-      !confirm(
-        "Delete your Trace account and all your saved reviews? This cannot be undone. Export your data first if you want a copy.",
-      )
+      !(await askConfirm({
+        title: "Delete your Trace account?",
+        message:
+          "Delete your Trace account and all your saved reviews? This cannot be undone. Export your data first if you want a copy.",
+        confirmLabel: "Continue",
+      }))
     )
       return;
     if (
-      !confirm(
-        "This is permanent: your account, your saved reviews and your connections are removed. Delete anyway?",
-      )
+      !(await askConfirm({
+        title: "This is permanent.",
+        message:
+          "Your account, your saved reviews and your connections are removed. Delete anyway?",
+        confirmLabel: "Delete my account",
+      }))
     )
       return;
     try {
@@ -405,6 +484,149 @@ export function Dashboard({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Your account could not be deleted.");
     }
+  }
+
+  async function clearResults() {
+    if (demo || !accounts.length) return;
+    if (
+      !(await askConfirm({
+        title: "Clear scan results?",
+        message:
+          "Remove discovered and imported accounts from this visit? Saved reviews stay with your account.",
+        confirmLabel: "Clear results",
+      }))
+    )
+      return;
+    setAccounts([]);
+    setSources([]);
+    setSelected(null);
+    setError("");
+    setNotice("Scan results were cleared from this visit. Saved reviews are unchanged.");
+  }
+
+  async function clearLocalReviews() {
+    if (!historyKey) return;
+    if (
+      !(await askConfirm({
+        title: "Clear device reviews?",
+        message:
+          "Clear review history for this account on this browser? Export your report first to keep a copy.",
+        confirmLabel: "Clear device reviews",
+      }))
+    )
+      return;
+    try {
+      localStorage.removeItem(historyKey);
+      setReviews([]);
+      setHistoryRaw(null);
+      setHistoryError("");
+      setNotice("This account’s review history was cleared from this browser.");
+    } catch {
+      setHistoryError(
+        "Review history could not be cleared. Try your browser’s site-data settings.",
+      );
+    }
+  }
+
+  async function clearServerReviews() {
+    if (
+      !(await askConfirm({
+        title: "Clear saved reviews?",
+        message: "Clear all your saved reviews for this account?",
+        confirmLabel: "Clear saved reviews",
+      }))
+    )
+      return;
+    try {
+      const response = await fetch("/api/reviews", {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(data.error ?? "Reviews could not be cleared.");
+      setReviews([]);
+      setNotice("Your saved reviews were cleared.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Reviews could not be cleared.");
+    }
+  }
+
+  async function mergeLocalReviews() {
+    if (!pendingLocal.length || !pendingLocalKey) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    let latest = reviews;
+    let remaining = pendingLocal;
+    try {
+      for (let index = 0; index < pendingLocal.length; index += 1) {
+        const record = pendingLocal[index];
+        const response = await fetch("/api/reviews", {
+          method: "PUT",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            domain: record.domain,
+            decision: record.decision,
+            nextStep: record.nextStep,
+            note: record.note,
+          }),
+        });
+        const data = (await response.json().catch(() => ({}))) as {
+          reviews?: ReviewRecord[];
+          error?: string;
+        };
+        if (!response.ok) {
+          remaining = pendingLocal.slice(index);
+          throw new Error(
+            data.error ??
+              "Some local reviews could not be merged. The browser copy was kept; try again shortly.",
+          );
+        }
+        latest = Array.isArray(data.reviews) ? data.reviews : latest;
+      }
+      remaining = [];
+      try {
+        localStorage.removeItem(pendingLocalKey);
+      } catch {
+        // The reviews are safely on the server; a blocked storage clear is harmless.
+      }
+      setReviews(latest);
+      setNotice(
+        `Merged ${pendingLocal.length} local ${pendingLocal.length === 1 ? "review" : "reviews"} into your account.`,
+      );
+    } catch (cause) {
+      setReviews(latest);
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Local reviews could not be merged. The browser copy was kept.",
+      );
+    } finally {
+      setPendingLocal(remaining);
+      if (!remaining.length) setPendingLocalKey("");
+      setBusy(false);
+    }
+  }
+
+  async function discardLocalReviews() {
+    if (!pendingLocalKey) return;
+    if (
+      !(await askConfirm({
+        title: "Discard browser copy?",
+        message: `Discard ${pendingLocal.length} review${pendingLocal.length === 1 ? "" : "s"} saved only in this browser? They are not in your account.`,
+        confirmLabel: "Discard browser copy",
+      }))
+    )
+      return;
+    try {
+      localStorage.removeItem(pendingLocalKey);
+    } catch {
+      // Storage blocked: clearing the in-memory list still hides nothing new.
+    }
+    setPendingLocal([]);
+    setPendingLocalKey("");
+    setNotice("The browser copy of those reviews was discarded.");
   }
 
   function navItems() {
@@ -499,7 +721,7 @@ export function Dashboard({
         <nav className="mobile-app-nav" aria-label="Mobile dashboard">
           {navItems()}
         </nav>
-        <main className="app-content" id="dashboard-content">
+        <main className="app-content" id="dashboard-content" tabIndex={-1}>
           {demo && (
             <div className="demo-banner">
               <span>
@@ -535,6 +757,15 @@ export function Dashboard({
               </p>
             </div>
             <div className="dashboard-heading-actions">
+              {!demo && accounts.length > 0 && (
+                <button
+                  className="button button-outline"
+                  onClick={() => void clearResults()}
+                  disabled={busy}
+                >
+                  Clear results
+                </button>
+              )}
               {accounts.length > 0 && (
                 <button className="button button-outline export-button" onClick={download}>
                   <Download size={16} />
@@ -556,54 +787,32 @@ export function Dashboard({
             <p className="app-notice">
               Reviews are saved only on this browser for this {demo ? "demo" : "account"}. Export
               the footprint report to keep a copy.{" "}
+              <button className="button button-outline" onClick={() => void clearLocalReviews()}>
+                Clear device reviews
+              </button>
+            </p>
+          )}
+          {serverStore && pendingLocal.length > 0 && (
+            <p className="app-notice">
+              {pendingLocal.length} {pendingLocal.length === 1 ? "review was" : "reviews were"}{" "}
+              saved on this browser and {pendingLocal.length === 1 ? "is" : "are"} not in your
+              account yet.{" "}
               <button
                 className="button button-outline"
-                onClick={() => {
-                  if (
-                    !confirm(
-                      "Clear review history for this account on this browser? Export your report first to keep a copy.",
-                    )
-                  )
-                    return;
-                  try {
-                    localStorage.removeItem(historyKey);
-                    setReviews([]);
-                    setHistoryRaw(null);
-                    setHistoryError("");
-                    setNotice("This account’s review history was cleared from this browser.");
-                  } catch {
-                    setHistoryError(
-                      "Review history could not be cleared. Try your browser’s site-data settings.",
-                    );
-                  }
-                }}
+                onClick={() => void mergeLocalReviews()}
+                disabled={busy}
               >
-                Clear device reviews
+                Merge into account
+              </button>{" "}
+              <button className="text-button" onClick={() => void discardLocalReviews()}>
+                Discard browser copy
               </button>
             </p>
           )}
           {serverStore && (
             <p className="app-notice">
               Reviews are saved to your account and follow you to another device.{" "}
-              <button
-                className="button button-outline"
-                onClick={() => {
-                  if (!confirm("Clear all your saved reviews for this account?")) return;
-                  void fetch("/api/reviews", { method: "DELETE", credentials: "same-origin" })
-                    .then(async (response) => {
-                      const data = (await response.json().catch(() => ({}))) as { error?: string };
-                      if (!response.ok)
-                        throw new Error(data.error ?? "Reviews could not be cleared.");
-                      setReviews([]);
-                      setNotice("Your saved reviews were cleared.");
-                    })
-                    .catch((cause) =>
-                      setError(
-                        cause instanceof Error ? cause.message : "Reviews could not be cleared.",
-                      ),
-                    );
-                }}
-              >
+              <button className="button button-outline" onClick={() => void clearServerReviews()}>
                 Clear saved reviews
               </button>
             </p>
@@ -799,8 +1008,8 @@ export function Dashboard({
           key={selected.domain}
           serverStore={serverStore}
           review={reviews.find((review) => review.domain === selected.domain.toLowerCase())}
-          onSaveReview={(input) => {
-            const local = () => {
+          onSaveReview={async (input) => {
+            if (!serverStore) {
               if (!historyKey || historyError)
                 throw new Error(
                   "Review storage is unavailable. Export the report and resolve the storage warning before saving.",
@@ -813,34 +1022,23 @@ export function Dashboard({
               setReviews(next);
               setNotice(`${selected.name} review and next step saved on this browser.`);
               setSelected(null);
-            };
-            if (!serverStore) {
-              local();
               return;
             }
             // Server store: the review follows the account to another device.
-            void fetch("/api/reviews", {
+            const response = await fetch("/api/reviews", {
               method: "PUT",
               credentials: "same-origin",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(input),
-            })
-              .then(async (response) => {
-                const data = (await response.json().catch(() => ({}))) as {
-                  reviews?: ReviewRecord[];
-                  error?: string;
-                };
-                if (!response.ok) throw new Error(data.error ?? "That review could not be saved.");
-                setReviews(data.reviews ?? []);
-                setNotice(`${selected.name} review and next step saved to your account.`);
-                setSelected(null);
-              })
-              .catch((cause) => {
-                setError(
-                  cause instanceof Error ? cause.message : "That review could not be saved.",
-                );
-                setSelected(null);
-              });
+            });
+            const data = (await response.json().catch(() => ({}))) as {
+              reviews?: ReviewRecord[];
+              error?: string;
+            };
+            if (!response.ok) throw new Error(data.error ?? "That review could not be saved.");
+            setReviews(Array.isArray(data.reviews) ? data.reviews : []);
+            setNotice(`${selected.name} review and next step saved to your account.`);
+            setSelected(null);
           }}
           onClose={() => setSelected(null)}
         />
@@ -891,6 +1089,30 @@ export function Dashboard({
               </>
             )}
           </button>
+        </Dialog>
+      )}
+      {confirmDialog && (
+        <Dialog
+          label={confirmDialog.title}
+          onClose={confirmDialog.onCancel}
+          className="guide-dialog confirm-dialog"
+        >
+          <span className="guide-icon">
+            <CircleAlert size={26} />
+          </span>
+          <h2>{confirmDialog.title}</h2>
+          <p>{confirmDialog.message}</p>
+          <div className="confirm-actions">
+            <button className="button button-outline" onClick={confirmDialog.onCancel}>
+              Cancel
+            </button>
+            <button
+              className="button button-primary"
+              onClick={() => void confirmDialog.onConfirm()}
+            >
+              {confirmDialog.confirmLabel}
+            </button>
+          </div>
         </Dialog>
       )}
       {auth && <AuthDialog onClose={() => setAuth(false)} />}

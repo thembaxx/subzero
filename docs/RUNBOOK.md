@@ -9,30 +9,35 @@ fixed, and how to confirm each step.
 curl -s https://subzero.themba.dev/api/health
 ```
 
-`ok: true` means every checked capability is configured. When it is false the
-response lists which `id` failed. To see the plain-language reason, set
-`HEALTH_DETAIL_TOKEN` in Vercel and call it again with that value in
-`x-health-token`; the detail is deliberately withheld from anonymous callers.
+`ok: true` means every required capability is configured. Optional capabilities
+are reported with `"informational": true` and never fail the overall verdict.
+When `ok` is false the response lists which `id` failed. To see the
+plain-language reason, set `HEALTH_DETAIL_TOKEN` in Vercel and call it again
+with that value in `x-health-token`; the detail is deliberately withheld from
+anonymous callers.
 
-| Check id               | Failing means                                                                 |
-| ---------------------- | ----------------------------------------------------------------------------- |
-| `supabase-config`      | `NEXT_PUBLIC_SUPABASE_URL` or `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` is unset |
-| `supabase-reachable`   | the Supabase project URL is dead, paused, or wrong                            |
-| `token-store`          | `TRACE_TOKEN_KEY` unset: a connected inbox cannot refresh                     |
-| `google-inbox-refresh` | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` unset                             |
-| `google-oauth-visible` | `GOOGLE_OAUTH_READY=false` is hiding a broken Google client                   |
-| `breach-provider`      | `HIBP_API_KEY` unset (informational: XposedOrNot covers it)                   |
-| `breach-key-accepted`  | `HIBP_API_KEY` refused, 401 (informational)                                   |
-| `breach-fallback`      | XposedOrNot free tier challenged or unreachable (informational)               |
-| `breach-source`        | neither breach provider answered (the only required breach check)             |
-| `account-deletion`     | `SUPABASE_SERVICE_ROLE_KEY` unset: Delete my account unavailable              |
-| `shared-rate-limit`    | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` unset (local fallback)  |
+| Check id               | Required? | Failing means                                                                  |
+| ---------------------- | --------- | ------------------------------------------------------------------------------ |
+| `supabase-config`      | Yes       | `NEXT_PUBLIC_SUPABASE_URL` or `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` is unset  |
+| `supabase-reachable`   | Yes       | the Supabase project URL is dead, paused, or wrong                             |
+| `breach-source`        | Yes       | neither breach provider answered                                               |
+| `token-store`          | No        | `TRACE_TOKEN_KEY` unset: a connected inbox cannot refresh                      |
+| `google-inbox-refresh` | No        | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` unset                              |
+| `google-oauth-visible` | No        | `GOOGLE_OAUTH_READY=false` is hiding a broken Google client                    |
+| `breach-provider`      | No        | `HIBP_API_KEY` unset (XposedOrNot covers it)                                   |
+| `breach-key-accepted`  | No        | `HIBP_API_KEY` refused, 401                                                    |
+| `breach-fallback`      | No        | XposedOrNot free tier challenged or unreachable (not probed when HIBP accepts) |
+| `account-deletion`     | No        | `SUPABASE_SERVICE_ROLE_KEY` unset: Delete my account unavailable               |
+| `shared-rate-limit`    | No        | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` unset (local fallback)   |
 
 ## Step 1 — a live Supabase project (blocking)
 
 `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` must point
-at a project that exists and resolves. They are build-time public variables:
-change them in Vercel (Production and Preview), then redeploy.
+at a project that exists and resolves. Set `NEXT_PUBLIC_SITE_URL` to the public
+HTTPS origin (for example `https://subzero.themba.dev`, no trailing slash) so
+canonical metadata, sitemap URLs and `robots.txt` point at the real deployment
+instead of localhost. They are build-time public variables: change them in
+Vercel (Production and Preview), then redeploy.
 
 If the old project was deleted or paused, create a new one, then:
 
@@ -86,7 +91,11 @@ a service-role key for reviews.
 
 `SUPABASE_SERVICE_ROLE_KEY` is server-only and used only by
 `DELETE /api/account` to delete the caller's own auth user. If it is unset,
-Delete my account answers "not available" rather than failing opaquely.
+Delete my account answers "not available" rather than failing opaquely. Both
+account export and deletion require a verified email or phone and reject
+unverified sessions with 401. Deletion and server sign-out also best-effort
+revoke the connected Google refresh grant. If the review table is missing,
+`GET /api/account` answers 503 rather than a generic 500.
 
 ## Step 5 — scan behaviour
 

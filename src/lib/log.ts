@@ -13,16 +13,32 @@
  * identifies the person.
  */
 
+export type LogOutcome = "ok" | "failed" | "refused" | "unavailable" | "expired" | "skipped";
+
 export type LogEvent = {
   /** Stable name, e.g. "discovery.source_failed". Never user-supplied. */
   event: string;
   /** Who or what it relates to, already opaque (a user id, a source id). */
   subject?: string;
-  outcome?: "ok" | "failed" | "refused" | "unavailable";
+  outcome?: LogOutcome;
   code?: string;
   durationMs?: number;
   detail?: string;
 };
+
+/**
+ * Map a discovery source state to a log outcome without collapsing distinct
+ * states (not-connected, expired) into "refused".
+ */
+export function discoverySourceOutcome(
+  status: "complete" | "not-connected" | "expired" | "unavailable" | "error",
+): LogOutcome {
+  if (status === "complete") return "ok";
+  if (status === "error") return "failed";
+  if (status === "unavailable") return "unavailable";
+  if (status === "expired") return "expired";
+  return "skipped";
+}
 
 /** Error classes carry no user data; only the class name and a short code go out. */
 function errorCode(error: unknown): string {

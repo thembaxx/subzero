@@ -92,6 +92,86 @@ void test("an expired inbox connection is called expired, never not-connected", 
   assert.match(mailbox?.message ?? "", /Reconnect Google/);
 });
 
+void test("a transient inbox refresh failure is an error, not disconnected or expired", async () => {
+  const result = await discoverFootprint({
+    email: "owner@example.com",
+    googleConnectionState: "transient",
+    fetcher: async () => {
+      throw new Error("Should never fetch without a token");
+    },
+  });
+  const mailbox = result.sources.find((source) => source.id === "mailbox");
+  assert.equal(mailbox?.status, "error");
+  assert.match(mailbox?.message ?? "", /still saved/);
+  assert.doesNotMatch(mailbox?.message ?? "", /Reconnect Google/);
+});
+
+void test("an unconfigured inbox refresh is an error that names configuration", async () => {
+  const result = await discoverFootprint({
+    email: "owner@example.com",
+    googleConnectionState: "unconfigured",
+    fetcher: async () => {
+      throw new Error("Should never fetch without a token");
+    },
+  });
+  const mailbox = result.sources.find((source) => source.id === "mailbox");
+  assert.equal(mailbox?.status, "error");
+  assert.match(mailbox?.message ?? "", /configuration/);
+});
+
+void test("malformed HIBP and XposedOrNot payloads are rejected or skipped, not thrown", async () => {
+  forgetXonBackoff();
+  await assert.rejects(
+    scanBreaches(
+      "owner@example.com",
+      "key",
+      async () => new Response(JSON.stringify({ not: "an array" })),
+    ),
+    /unexpected response/,
+  );
+  await assert.rejects(
+    scanBreaches("owner@example.com", "key", async () => new Response("not json")),
+    /unexpected response/,
+  );
+
+  const accounts = await scanBreaches("owner@example.com", "key", async () =>
+    json([
+      null,
+      "string",
+      { Domain: 42 },
+      {
+        Name: "Adobe",
+        Title: { bad: true },
+        Domain: "adobe.com",
+        BreachDate: "2013-10-04",
+        DataClasses: ["Email addresses", 7, { bad: true }],
+      },
+    ]),
+  );
+  assert.equal(accounts.length, 1);
+  assert.equal(accounts[0].domain, "adobe.com");
+  assert.equal(accounts[0].exposure?.title, "Adobe");
+  assert.deepEqual(accounts[0].exposure?.dataClasses, ["Email addresses"]);
+
+  const xon = await scanBreachesXon("owner@example.com", async () =>
+    json({
+      breach_details: [
+        null,
+        { name: { bad: true } },
+        {
+          name: "Adobe",
+          breach_date: 123,
+          exposed_data: ["Passwords", null],
+          company: { name: "adobe.com" },
+        },
+      ],
+    }),
+  );
+  assert.equal(xon.length, 1);
+  assert.equal(xon[0].domain, "adobe.com");
+  assert.deepEqual(xon[0].exposure?.dataClasses, ["Passwords"]);
+});
+
 void test("a fresh token still wins over an expired marker and the scan runs", async () => {
   const result = await discoverFootprint({
     email: "owner@example.com",

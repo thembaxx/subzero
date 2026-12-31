@@ -19,6 +19,9 @@ export function DashboardSources({
   const mailbox = sources.find((source) => source.id === "mailbox");
   const breach = sources.find((source) => source.id === "breach");
   const mailboxExpired = mailbox?.status === "expired";
+  const mailboxError = mailbox?.status === "error";
+  const breachError = breach?.status === "error";
+  const mailboxProblem = mailboxExpired || mailboxError;
   return (
     <section className="sources-section">
       <div className="panel-heading">
@@ -36,7 +39,7 @@ export function DashboardSources({
             className={`source-status ${
               mailbox?.status === "complete"
                 ? "source-connected"
-                : mailboxExpired
+                : mailboxProblem
                   ? "source-expired"
                   : ""
             }`}
@@ -47,7 +50,9 @@ export function DashboardSources({
                 ? "Connected"
                 : mailboxExpired
                   ? "Connection ended"
-                  : "Optional connection"}
+                  : mailboxError
+                    ? "Connection problem"
+                    : "Optional connection"}
           </span>
           <h3>Your Google inbox</h3>
           <p>
@@ -62,11 +67,9 @@ export function DashboardSources({
             </span>
           </div>
           <button className="button button-dark" onClick={onConnect}>
-            {mailbox?.status === "complete"
+            {mailbox?.status === "complete" || mailboxProblem
               ? "Reconnect Google"
-              : mailboxExpired
-                ? "Reconnect Google"
-                : "Connect Google"}
+              : "Connect Google"}
             <ArrowUpRight size={16} />
           </button>
         </article>
@@ -75,15 +78,23 @@ export function DashboardSources({
             <ShieldCheck size={25} strokeWidth={1.4} />
           </span>
           <span
-            className={`source-status ${breach?.status === "complete" ? "source-connected" : ""}`}
+            className={`source-status ${
+              breach?.status === "complete"
+                ? "source-connected"
+                : breachError
+                  ? "source-expired"
+                  : ""
+            }`}
           >
             {demo
               ? "Sample records"
               : breach?.status === "complete"
                 ? "Checked"
-                : breachEnabled
-                  ? "Ready for a scan"
-                  : "Not configured"}
+                : breachError
+                  ? "Last check failed"
+                  : breachEnabled
+                    ? "Ready for a scan"
+                    : "Not configured"}
           </span>
           <h3>Known breach records</h3>
           <p>

@@ -21,7 +21,7 @@ jobs:
           node-version: 26
       - name: Check public auth-provider configuration
         env:
-          PRODUCTION_URL: https://subzero-five.vercel.app/
+          PRODUCTION_URL: https://subzero.themba.dev/
         run: node scripts/check-auth-readiness.mjs
       - name: Attach readiness report
         if: always()

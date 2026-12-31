@@ -2724,6 +2724,21 @@ button.stat-card {
   min-height: 43px;
   font-size: 11px;
 }
+.guide-dialog .confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.guide-dialog .confirm-actions .button {
+  flex: 1 1 140px;
+  margin-top: 0;
+}
+.guide-dialog .confirm-actions .button-primary {
+  order: 2;
+}
+.guide-dialog .confirm-actions .button-outline {
+  order: 1;
+}
 .guide-icon {
   width: 54px;
   height: 54px;

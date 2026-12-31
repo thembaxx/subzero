@@ -1,14 +1,15 @@
 ﻿import { NextResponse } from "next/server";
 import { discoverFootprint } from "@/lib/discovery";
+import type { GoogleConnectionState } from "@/lib/google-token";
 import { getServerClient } from "@/lib/supabase/server";
 import { SharedFixedWindowLimiter } from "@/lib/rate-limit";
-import { logEvent } from "@/lib/log";
+import { discoverySourceOutcome, logEvent } from "@/lib/log";
 import { requestOrigin } from "@/lib/request-origin";
 import {
-  GOOGLE_REFRESH_COOKIE,
   googleOAuthClient,
   readRefreshToken,
   refreshGoogleAccessToken,
+  sealedRefreshCookie,
 } from "@/lib/provider-token";
 
 export const maxDuration = 90;
@@ -78,31 +79,22 @@ export async function POST(request: Request) {
   // token so a connected inbox keeps working instead of reading as "not
   // connected".
   let googleToken = session?.provider_token ?? null;
-  let googleConnectionExpired = false;
+  // Undefined means "no connection on record" (not-connected). A failure state
+  // says the connection exists and why this attempt could not use it.
+  let googleConnectionState: GoogleConnectionState | undefined;
   if (user.email_confirmed_at && !googleToken) {
-    const sealed = request.headers
-      .get("cookie")
-      ?.split(";")
-      .map((part) => part.trim())
-      .find((part) => part.startsWith(`${GOOGLE_REFRESH_COOKIE}=`))
-      ?.slice(GOOGLE_REFRESH_COOKIE.length + 1);
-    // A cookie set by something else, or a truncated one, can carry invalid
-    // percent-encoding; decodeURIComponent would throw and fail the whole scan
-    // before it starts. An undecodable cookie is simply treated as absent.
-    let decoded: string | undefined;
-    if (sealed) {
-      try {
-        decoded = decodeURIComponent(sealed);
-      } catch {
-        decoded = undefined;
-      }
-    }
-    const stored = await readRefreshToken(decoded, user.id);
+    const stored = await readRefreshToken(sealedRefreshCookie(request), user.id);
     if (stored.status === "ok" && stored.token) {
       const refreshed = await refreshGoogleAccessToken(googleOAuthClient(), stored.token);
       googleToken = refreshed.ok ? refreshed.accessToken : null;
-      // `expired` is a decision about the grant; `transient` is this attempt.
-      googleConnectionExpired = !refreshed.ok && refreshed.reason === "expired";
+      // `expired` is a decision about the grant; `transient` / `unconfigured`
+      // are this attempt or this deployment, never "never connected".
+      if (!refreshed.ok) googleConnectionState = refreshed.reason;
+    } else if (stored.status === "invalid") {
+      // A tampered, truncated, or other-account cookie cannot be refreshed.
+      googleConnectionState = "expired";
+    } else if (stored.status === "unconfigured") {
+      googleConnectionState = "unconfigured";
     }
   }
 
@@ -110,7 +102,7 @@ export async function POST(request: Request) {
   const result = await discoverFootprint({
     email: user.email_confirmed_at ? user.email : undefined,
     googleToken,
-    googleConnectionExpired,
+    googleConnectionState,
     hibpKey: process.env.HIBP_API_KEY,
   });
   const durationMs = Date.now() - startedAt;
@@ -122,14 +114,7 @@ export async function POST(request: Request) {
     logEvent({
       event: "discovery.source",
       subject: user.id,
-      outcome:
-        source.status === "complete"
-          ? "ok"
-          : source.status === "unavailable"
-            ? "unavailable"
-            : source.status === "error"
-              ? "failed"
-              : "refused",
+      outcome: discoverySourceOutcome(source.status),
       code: source.status,
       durationMs,
       detail: source.id,

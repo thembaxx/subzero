@@ -1,4 +1,5 @@
 import { describeDomain, mergeAccounts, validDomain } from "./accounts";
+import type { GoogleConnectionState } from "./google-token";
 import { isXonCoolingDown, noteXonRateLimited } from "./xon-backoff";
 import { isoDateOnly, loadXonCatalogue } from "./xon-catalogue";
 import type { Account, BreachProvider, DiscoveryResult, SourceStatus } from "./types";
@@ -6,6 +7,20 @@ import type { Account, BreachProvider, DiscoveryResult, SourceStatus } from "./t
 type Fetcher = typeof fetch;
 
 class ProviderError extends Error {}
+
+/** Provider payloads are untrusted: keep only bounded strings, never objects. */
+function cleanStrings(value: unknown, maxItems = 50, maxLength = 120): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim().slice(0, maxLength))
+    .filter(Boolean)
+    .slice(0, maxItems);
+}
+
+function cleanText(value: unknown, maxLength = 200): string {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+}
 
 /**
  * A refused HIBP key (401/403) is a configuration fault, not a transient outage.
@@ -134,25 +149,44 @@ export async function scanBreaches(
   if (response.status === 429)
     throw new ProviderError("The breach provider is busy. Please try again later.");
   if (!response.ok) throw new ProviderError("Breach checks are temporarily unavailable.");
-  const breaches: {
-    Name: string;
-    Title: string;
-    Domain: string;
-    BreachDate: string;
-    DataClasses: string[];
-  }[] = await response.json();
-  return breaches
-    // A variation in the payload (a breach with no Domain field) must not throw
-    // and lose every other breach in the list.
-    .filter((breach) => validDomain(breach.Domain))
-    .map((breach) => ({
-      id: `breach-${breach.Name}`,
-      ...describeDomain(breach.Domain),
-      sources: ["breach"],
-      evidence:
-        "Have I Been Pwned reports this verified email in a known breach. This does not confirm an active account.",
-      exposure: { title: breach.Title, date: breach.BreachDate, dataClasses: breach.DataClasses },
-    }));
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new ProviderError("The breach provider sent an unexpected response.");
+  }
+  if (!Array.isArray(payload)) {
+    throw new ProviderError("The breach provider sent an unexpected response.");
+  }
+  return payload
+    .filter(
+      (breach): breach is Record<string, unknown> =>
+        Boolean(breach) &&
+        typeof breach === "object" &&
+        !Array.isArray(breach) &&
+        typeof (breach as Record<string, unknown>).Domain === "string" &&
+        validDomain((breach as Record<string, unknown>).Domain as string),
+    )
+    // Malformed items (missing Domain, wrong element types) must not throw and
+    // lose every other breach in the list.
+    .map((breach) => {
+      const domain = breach.Domain as string;
+      const title =
+        cleanText(breach.Title) || cleanText(breach.Name) || describeDomain(domain).name;
+      const name = cleanText(breach.Name) || title;
+      return {
+        id: `breach-${name}`,
+        ...describeDomain(domain),
+        sources: ["breach"] as Account["sources"],
+        evidence:
+          "Have I Been Pwned reports this verified email in a known breach. This does not confirm an active account.",
+        exposure: {
+          title: title.slice(0, 200),
+          date: isoDateOnly(typeof breach.BreachDate === "string" ? breach.BreachDate : ""),
+          dataClasses: cleanStrings(breach.DataClasses),
+        },
+      };
+    });
 }
 
 export async function scanBreachesXon(email: string, fetcher: Fetcher = fetch): Promise<Account[]> {
@@ -180,6 +214,9 @@ export async function scanBreachesXon(email: string, fetcher: Fetcher = fetch): 
   } catch {
     throw new ProviderError("The free breach provider sent an unexpected response.");
   }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new ProviderError("The free breach provider sent an unexpected response.");
+  }
   const data = payload as {
     status?: string;
     Error?: string;
@@ -198,16 +235,28 @@ export async function scanBreachesXon(email: string, fetcher: Fetcher = fetch): 
   // for some breaches; the catalogue carries the real date and domain.
   const catalogue = await loadXonCatalogue(fetcher);
   const accounts: Account[] = [];
-  for (const breach of details) {
-    const name = breach.name;
+  for (const raw of details) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const breach = raw as {
+      name?: unknown;
+      breach_date?: unknown;
+      exposed_data?: unknown;
+      company?: unknown;
+    };
+    const name = cleanText(breach.name);
     if (!name) continue;
     const entry = catalogue?.get(name);
+    const company =
+      breach.company && typeof breach.company === "object" && !Array.isArray(breach.company)
+        ? (breach.company as { name?: unknown }).name
+        : undefined;
     // Prefer the catalogue's domain: check-email reports "Unknown" for some
     // breaches whose catalogue row has the real hostname. Records with no valid
     // domain from either source are skipped, as before — a fabricated domain
     // would render a dead "Visit the service" link.
     const domain =
-      catalogueDomain(entry?.domain) ?? catalogueDomain(breach.company?.name?.toLowerCase());
+      catalogueDomain(entry?.domain) ??
+      catalogueDomain(typeof company === "string" ? company.toLowerCase() : undefined);
     if (!domain) continue;
     accounts.push({
       id: `breach-${name}`,
@@ -217,8 +266,10 @@ export async function scanBreachesXon(email: string, fetcher: Fetcher = fetch): 
         "XposedOrNot reports this verified email in a known breach. This does not confirm an active account.",
       exposure: {
         title: name,
-        date: isoDateOnly(breach.breach_date) || isoDateOnly(entry?.breachedDate),
-        dataClasses: Array.isArray(breach.exposed_data) ? breach.exposed_data : [],
+        date:
+          isoDateOnly(typeof breach.breach_date === "string" ? breach.breach_date : "") ||
+          isoDateOnly(entry?.breachedDate),
+        dataClasses: cleanStrings(breach.exposed_data),
       },
     });
   }
@@ -279,6 +330,7 @@ export async function discoverFootprint({
   email,
   googleToken,
   googleConnectionExpired = false,
+  googleConnectionState,
   hibpKey,
   fetcher = fetch,
 }: {
@@ -286,6 +338,12 @@ export async function discoverFootprint({
   googleToken?: string | null;
   /** The inbox was connected once and its grant can no longer be used. */
   googleConnectionExpired?: boolean;
+  /**
+   * Why a connected inbox did not produce a token this time. `expired` means
+   * reconnect; `transient` and `unconfigured` mean the connection is still
+   * there but could not be refreshed, and must not read as "not connected".
+   */
+  googleConnectionState?: GoogleConnectionState;
   hibpKey?: string;
   fetcher?: Fetcher;
 }): Promise<DiscoveryResult> {
@@ -295,21 +353,40 @@ export async function discoverFootprint({
   await Promise.all([
     (async () => {
       if (!email || !googleToken) {
+        const state = email
+          ? (googleConnectionState ?? (googleConnectionExpired ? "expired" : undefined))
+          : undefined;
         sources.push(
-          googleConnectionExpired
+          state === "expired"
             ? {
                 id: "mailbox",
                 name: "Connected inbox",
                 status: "expired",
                 message: "Your inbox connection has ended. Reconnect Google to check it again.",
               }
-            : {
-                id: "mailbox",
-                name: "Connected inbox",
-                status: "not-connected",
-                message:
-                  "Connect your verified Google inbox to discover possible accounts from up to 24 recent welcome or verification emails.",
-              },
+            : state === "transient"
+              ? {
+                  id: "mailbox",
+                  name: "Connected inbox",
+                  status: "error",
+                  message:
+                    "Your inbox connection could not be refreshed just now. Your connection is still saved; please try again in a moment.",
+                }
+              : state === "unconfigured"
+                ? {
+                    id: "mailbox",
+                    name: "Connected inbox",
+                    status: "error",
+                    message:
+                      "Your inbox connection could not be refreshed on this deployment. Reconnect Google, or ask the operator to check Google OAuth and token-store configuration.",
+                  }
+                : {
+                    id: "mailbox",
+                    name: "Connected inbox",
+                    status: "not-connected",
+                    message:
+                      "Connect your verified Google inbox to discover possible accounts from up to 24 recent welcome or verification emails.",
+                  },
         );
         return;
       }

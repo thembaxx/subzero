@@ -2,9 +2,18 @@ type Fetcher = typeof fetch;
 
 export type GoogleClient = { id: string; secret: string };
 
+export type RefreshFailureReason = "expired" | "transient" | "unconfigured";
+
 export type RefreshOutcome =
   | { ok: true; accessToken: string }
-  | { ok: false; reason: "expired" | "transient" | "unconfigured" };
+  | { ok: false; reason: RefreshFailureReason };
+
+/**
+ * Why a connected inbox could not produce an access token on this scan.
+ * `expired` is a decision about the grant (the user must reconnect);
+ * `transient` / `unconfigured` mean the connection exists but refresh failed.
+ */
+export type GoogleConnectionState = RefreshFailureReason;
 
 /**
  * Exchange a stored Google refresh token for a fresh access token.

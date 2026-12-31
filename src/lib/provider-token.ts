@@ -54,6 +54,47 @@ export async function readRefreshToken(
   }
 }
 
+/** Extract and decode the sealed refresh cookie from a request, if present. */
+export function sealedRefreshCookie(request: Request): string | undefined {
+  const sealed = request.headers
+    .get("cookie")
+    ?.split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${GOOGLE_REFRESH_COOKIE}=`))
+    ?.slice(GOOGLE_REFRESH_COOKIE.length + 1);
+  if (!sealed) return undefined;
+  // A cookie set by something else, or a truncated one, can carry invalid
+  // percent-encoding; decodeURIComponent would throw before anything starts.
+  try {
+    return decodeURIComponent(sealed);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Best-effort revocation of a Google OAuth refresh token. Called on sign-out
+ * and account deletion so the grant does not outlive the Trace account. A
+ * network failure or an already-revoked token never blocks sign-out/deletion.
+ */
+export async function revokeGoogleRefreshToken(
+  token: string,
+  fetcher: typeof fetch = fetch,
+): Promise<boolean> {
+  try {
+    const response = await fetcher("https://oauth2.googleapis.com/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(5000),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 export function refreshCookieOptions(secure: boolean) {
   return {
     httpOnly: true,

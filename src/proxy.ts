@@ -1,13 +1,20 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { buildCsp, CSP_NONCE_HEADER } from "@/lib/csp";
+import { finalizeProxyResponse } from "@/lib/proxy-headers";
 
 /**
  * Paths whose handlers read the session cookie and therefore need the cookie
  * refresh. Everything else still gets a CSP nonce, but no Supabase call and no
  * no-store header: public pages are allowed to be cached.
  */
-const SESSION_PATHS = new Set(["/dashboard", "/api/discovery", "/api/reviews", "/api/account"]);
+const SESSION_PATHS = new Set([
+  "/dashboard",
+  "/api/discovery",
+  "/api/reviews",
+  "/api/account",
+  "/api/auth/logout",
+]);
 
 /**
  * Refresh the session cookies at the network boundary and attach the
@@ -37,8 +44,13 @@ export async function proxy(request: NextRequest) {
   requestHeaders.set(CSP_NONCE_HEADER, nonce);
   requestHeaders.set("Content-Security-Policy", csp);
 
-  let response = NextResponse.next({ request: { headers: requestHeaders } });
-  if (!isApi) response.headers.set("Content-Security-Policy", csp);
+  const finalize = (response: NextResponse) =>
+    finalizeProxyResponse(response, {
+      csp: isApi ? undefined : csp,
+      noStore: needsSession,
+    });
+
+  let response = finalize(NextResponse.next({ request: { headers: requestHeaders } }));
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -55,14 +67,17 @@ export async function proxy(request: NextRequest) {
       },
       setAll(values) {
         values.forEach(({ name, value }) => request.cookies.set(name, value));
-        response = NextResponse.next({ request: { headers: requestHeaders } });
+        // request.cookies mutates the live request's cookie header; the
+        // detached copy forwarded below must be updated too, otherwise the
+        // route or page handling this request still sees the old cookies.
+        requestHeaders.set("cookie", request.headers.get("cookie") ?? "");
+        response = finalize(NextResponse.next({ request: { headers: requestHeaders } }));
         values.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
       },
     },
   });
   await client.auth.getClaims();
-  response.headers.set("Cache-Control", "no-store, private");
-  return response;
+  return finalize(response);
 }
 
 export const config = {

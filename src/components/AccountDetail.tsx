@@ -1,6 +1,14 @@
 "use client";
 
-import { ArrowUpRight, Check, CircleAlert, Mail, ShieldCheck, Upload } from "lucide-react";
+import {
+  ArrowUpRight,
+  Check,
+  CircleAlert,
+  LoaderCircle,
+  Mail,
+  ShieldCheck,
+  Upload,
+} from "lucide-react";
 import { useState } from "react";
 import type {
   ReviewDecision,
@@ -23,12 +31,14 @@ export function AccountDetail({
   review?: ReviewRecord;
   /** True when reviews are saved to the account rather than this browser. */
   serverStore: boolean;
-  onSaveReview: (input: ReviewInput) => void;
+  /** May be async (server save); a rejection keeps the dialog open with the edits intact. */
+  onSaveReview: (input: ReviewInput) => void | Promise<void>;
   onClose: () => void;
 }) {
   const [decision, setDecision] = useState<ReviewDecision>(review?.decision ?? "unsure");
   const [nextStep, setNextStep] = useState<ReviewNextStep>(review?.nextStep ?? "investigate");
   const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
   const [note, setNote] = useState(review?.note ?? "");
   return (
     <Dialog
@@ -106,16 +116,19 @@ export function AccountDetail({
         aria-label="Your account review"
         onSubmit={(event) => {
           event.preventDefault();
-          try {
-            onSaveReview({ domain: account.domain, decision, nextStep, note });
-            setSaveError("");
-          } catch (error) {
-            setSaveError(
-              error instanceof Error
-                ? error.message
-                : "This review could not be saved. Your edits remain here.",
-            );
-          }
+          if (saving) return;
+          setSaveError("");
+          setSaving(true);
+          void Promise.resolve()
+            .then(() => onSaveReview({ domain: account.domain, decision, nextStep, note }))
+            .catch((error: unknown) => {
+              setSaveError(
+                error instanceof Error
+                  ? error.message
+                  : "This review could not be saved. Your edits remain here.",
+              );
+            })
+            .finally(() => setSaving(false));
         }}
       >
         <h3>Your review and next step</h3>
@@ -158,15 +171,17 @@ export function AccountDetail({
         </p>
         {review && <p>Last saved: {new Date(review.reviewedAt).toLocaleString()}</p>}
         {saveError && <p role="alert">{saveError}</p>}
-        <button type="submit" className="button button-outline">
-          <Check size={17} />
-          {review
-            ? serverStore
-              ? "Save updated review"
-              : "Save updated review on this device"
-            : serverStore
-              ? "Save review"
-              : "Save review on this device"}
+        <button type="submit" className="button button-outline" disabled={saving}>
+          {saving ? <LoaderCircle className="spin" size={17} /> : <Check size={17} />}
+          {saving
+            ? "Saving…"
+            : review
+              ? serverStore
+                ? "Save updated review"
+                : "Save updated review on this device"
+              : serverStore
+                ? "Save review"
+                : "Save review on this device"}
         </button>
       </form>
       <p className="detail-visit-note">
